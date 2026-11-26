@@ -3,6 +3,8 @@
 //! Phase 1 (beads fm-tzy / fm-mb3): archive members, level-init header,
 //! level.dat stream framing, and varint decoding.
 
+use std::io;
+
 pub use factorio_archive::FactorioArchive;
 pub use factorio_metadata::{
     AutoplaceControl, Description, FeatureToggle, InfoJson, LevelInit, SaveMetadata,
@@ -14,7 +16,7 @@ pub use factorio_stream::{
     parse_level_dat_metadata, read_full_level_stream, ChunkedLevelStream,
 };
 
-use std::io::{self, Read};
+
 
 /// Main parser for Factorio save files
 pub struct FactorioParser;

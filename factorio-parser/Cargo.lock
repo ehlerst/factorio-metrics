@@ -171,6 +171,7 @@ dependencies = [
 name = "factorio-metrics"
 version = "0.1.0"
 dependencies = [
+ "factorio-save-state",
  "prometheus",
  "thiserror",
 ]
@@ -192,7 +193,6 @@ name = "factorio-save-state"
 version = "0.1.0"
 dependencies = [
  "flate2",
- "zip",
 ]
 
 [[package]]

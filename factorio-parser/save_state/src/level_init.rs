@@ -71,7 +71,7 @@ pub fn parse_save_file_header(data: &[u8]) -> Result<SaveFileHeader, HeaderError
     let flags = u32::from_le_bytes([data[6], data[7], data[8], data[9]]);
     let mut off = 10usize;
 
-    let mut read_str = |off: &mut usize| -> Result<String, HeaderError> {
+    let read_str = |off: &mut usize| -> Result<String, HeaderError> {
         need(*off, 1)?;
         let len = data[*off] as usize;
         *off += 1;
