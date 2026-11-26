@@ -24,6 +24,10 @@ pub struct FactorioSaveState {
     pub electric_networks: Vec<ElectricNetwork>,
     /// Logistic network data
     pub logistic_networks: Vec<LogisticNetwork>,
+    /// Map width
+    pub map_width: Option<u32>,
+    /// Map height
+    pub map_height: Option<u32>,
 }
 
 /// Flow statistics for production/consumption tracking
@@ -95,6 +99,8 @@ impl FactorioSaveState {
             forces: Vec::new(),
             electric_networks: Vec::new(),
             logistic_networks: Vec::new(),
+            map_width: None,
+            map_height: None,
         }
     }
 }
@@ -115,5 +121,7 @@ mod tests {
         assert!(state.forces.is_empty());
         assert!(state.electric_networks.is_empty());
         assert!(state.logistic_networks.is_empty());
+        assert!(state.map_width.is_none());
+        assert!(state.map_height.is_none());
     }
 }
