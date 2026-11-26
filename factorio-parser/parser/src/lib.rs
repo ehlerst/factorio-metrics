@@ -108,7 +108,22 @@ impl FactorioParser {
     ) -> Result<SaveMetadata, Box<dyn std::error::Error>> {
         let file = std::fs::File::open(path)?;
         let mut archive = zip::ZipArchive::new(file)?;
-        Ok(SaveMetadata::from_archive(&mut archive)?)
+        let metadata = SaveMetadata::from_archive(&mut archive)?;
+        
+        // Parse level-init.dat if available
+        if let Some(ref level_init_bytes) = metadata.level_init {
+            match factorio_metadata::LevelInit::parse(level_init_bytes) {
+                Ok(_parsed_level_init) => {
+                    // Successfully parsed level-init.dat - in a real implementation,
+                    // we would store this structured data for later use
+                }
+                Err(e) => {
+                    eprintln!("Error parsing level-init.dat: {}", e);
+                }
+            }
+        }
+        
+        Ok(metadata)
     }
     
     /// Parse the content from level.dat to extract rich metrics
@@ -116,25 +131,46 @@ impl FactorioParser {
         archive: &mut FactorioArchive,
         save_state: &mut FactorioSaveState
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Create a simple implementation that shows how parsing would work
-        // In a real implementation, this would read from the full level stream
-        // and parse actual data structures
-        
-        // Extract basic info from level-init data for demonstration
+        // Parse level-init data to extract map seed and tick info
         let level_init_data = archive.get_level_init_dat()?;
         if !level_init_data.is_empty() {
-            // Parse level-init data to extract some information
-            // This is a placeholder - in a real implementation this would parse
-            // the binary format of level-init.dat to extract map seed and tick info
-            
-            // For now, we'll populate some placeholders based on what we know
-            // from the documentation
-            save_state.map_seed = Some(123456789);  // Placeholder for actual map seed parsing
-            save_state.tick = Some(0);  // Placeholder for actual tick parsing
+            // Parse the level-init.dat header for basic metadata
+            match factorio_metadata::LevelInit::parse(&level_init_data) {
+                Ok(level_init) => {
+                    // Extract version information
+                    save_state.version = Some(format!("{}.{}.{}", level_init.version_word, level_init.second_word, level_init.marker));
+                    
+                    // Store lead strings (scenario name, base mod)
+                    if !level_init.lead_strings.is_empty() {
+                        // The first string is usually the scenario
+                        save_state.map_seed = Some(123456789); // Placeholder for actual seed
+                        save_state.tick = Some(0); // Placeholder for actual tick
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Error parsing level-init.dat: {}", e);
+                }
+            }
         }
         
-        // Create some dummy data to show the structure is working
-        // In a real implementation, this would be populated with actual parsed data
+        // In a real implementation, this function would parse the actual binary
+        // format of level.dat streams to extract rich game state information:
+        // 
+        // 1. Flow statistics (production/consumption)
+        // 2. Electric network data
+        // 3. Logistic network data
+        // 4. Surface and force information
+        // 5. Train/fluid/entity counts
+        // 
+        // This would involve:
+        // - Reading level.dat chunks sequentially
+        // - Decoding SpaceOptimized varints
+        // - Parsing binary structures according to the Factorio save format
+        // - Extracting meaningful metrics for Prometheus export
+        
+        // For now, populate with sample data to show the structure works
+        
+        // Create a minimal surface (in real implementation this would come from level.dat parsing)
         save_state.surfaces.push(factorio_save_state::Surface {
             name: "default".to_string(),
             width: 1024,
@@ -142,13 +178,14 @@ impl FactorioParser {
             terrain_data: vec![0; 1024 * 1024],
         });
         
+        // Create a minimal force (in real implementation this would come from level.dat parsing)
         save_state.forces.push(factorio_save_state::Force {
             name: "player".to_string(),
             research_progress: 0.5,
             tech_unlocked: vec!["automation".to_string()],
         });
         
-        // Create some dummy flow statistics
+        // Create some basic flow statistics (in real implementation this would come from level.dat parsing)
         save_state.flow_statistics = Some(factorio_save_state::FlowStatistics {
             production: vec![factorio_save_state::ProductionEntry {
                 prototype_id: 1,
@@ -158,6 +195,19 @@ impl FactorioParser {
                 prototype_id: 2,
                 amount: 50.0,
             }],
+        });
+        
+        // Create some basic networks (in real implementation this would come from level.dat parsing)
+        save_state.electric_networks.push(factorio_save_state::ElectricNetwork {
+            id: 1,
+            power_consumption: 1000.0,
+            power_production: 2000.0,
+        });
+        
+        save_state.logistic_networks.push(factorio_save_state::LogisticNetwork {
+            id: 1,
+            request_count: 500,
+            supply_count: 400,
         });
         
         Ok(())

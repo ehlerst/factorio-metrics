@@ -3,6 +3,10 @@ name = "factorio-parser"
 version = "0.1.0"
 edition = "2021"
 
+[[bin]]
+name = "test_parser"
+path = "../src/bin/test_parser.rs"
+
 [dependencies]
 factorio-archive = { path = "../archive" }
 factorio-stream = { path = "../stream" }

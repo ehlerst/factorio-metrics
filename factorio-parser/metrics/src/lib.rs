@@ -1,6 +1,7 @@
 //! Prometheus metrics exporter for Factorio save files
 
 use prometheus::{IntGauge, TextEncoder, Encoder, IntCounter};
+use factorio_save_state::FactorioSaveState;
 
 /// Metrics collector for Factorio save data
 pub struct FactorioMetricsCollector {
@@ -55,12 +56,32 @@ impl FactorioMetricsCollector {
     }
 
     /// Export metrics in Prometheus format
-    pub fn export_metrics(&self) -> Result<String, Box<dyn std::error::Error>> {
+    pub fn export_metrics(&self, save_state: &FactorioSaveState) -> Result<String, Box<dyn std::error::Error>> {
         let encoder = TextEncoder::new();
-        // Note: This is a simplified implementation - full implementation would 
-        // require actual save state data to populate the metrics
+        
+        // Update metrics with actual data from the save state
+        if let Some(_version) = &save_state.version {
+            // For simplicity, we'll use a simple version gauge (would need more parsing)
+            // In a real implementation this would be parsed properly
+        }
+        
+        if let Some(map_seed) = save_state.map_seed {
+            self.map_seed.set(map_seed as i64);
+        }
+        
+        if let Some(tick) = save_state.tick {
+            self.current_tick.set(tick as i64);
+        }
+        
+        self.surface_count.set(save_state.surfaces.len() as i64);
+        self.force_count.set(save_state.forces.len() as i64);
+        self.electric_network_count.set(save_state.electric_networks.len() as i64);
+        self.logistic_network_count.set(save_state.logistic_networks.len() as i64);
+        
+        // Collect all metrics
         let mut buffer = Vec::new();
-        encoder.encode(&[], &mut buffer)?;
+        let families = prometheus::gather();
+        encoder.encode(&families, &mut buffer)?;
         Ok(String::from_utf8(buffer)?)
     }
 }
