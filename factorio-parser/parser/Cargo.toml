@@ -1,0 +1,12 @@
+[package]
+name = "factorio-parser"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+factorio-archive = { path = "../archive" }
+factorio-stream = { path = "../stream" }
+factorio-varint = { path = "../varint" }
+factorio-save-state = { path = "../save_state" }
+factorio-metadata = { path = "../metadata" }
+zip = "0.6"

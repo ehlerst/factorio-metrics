@@ -1,15 +1,3 @@
 fixtures/*.zip
+fixtures/factorio-headless/
 target/
-
-# Gas City
-.gc/
-.beads/*
-!.beads/identity.toml
-hooks/
-
-# Beads / Dolt files (added by bd init)
-.dolt/
-*.db
-.beads-credential-key
-.beads/proxieddb/
-*.gate.lock*

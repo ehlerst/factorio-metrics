@@ -1,0 +1,8 @@
+[package]
+name = "factorio-metrics"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+prometheus = "0.13"
+thiserror = "1.0"
