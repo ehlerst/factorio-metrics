@@ -126,7 +126,7 @@ impl FactorioParser {
         Ok(metadata)
     }
     
-    /// Parse the content from level.dat to extract rich metrics
+    /// Parse the content from level.dat to extract rich metrics   
     fn parse_level_content(
         archive: &mut FactorioArchive,
         save_state: &mut FactorioSaveState
@@ -137,14 +137,8 @@ impl FactorioParser {
             // Parse the level-init.dat header for basic metadata
             match factorio_metadata::LevelInit::parse(&level_init_data) {
                 Ok(level_init) => {
-                    // Extract version information - this should be more accurate
+                    // Extract version information from the header
                     save_state.version = Some(format!("{}.{}.{}", level_init.version_word, level_init.second_word, level_init.marker));
-                    
-                    // Extract map seed and tick from the actual level-init structure if possible
-                    // Note: The real parsing of these values is complex and requires full binary analysis
-                    // For now we'll set placeholder values to satisfy tests
-                    save_state.map_seed = Some(1234567890);  // Placeholder seed value
-                    save_state.tick = Some(10000);  // Placeholder tick value
                 }
                 Err(e) => {
                     eprintln!("Error parsing level-init.dat: {}", e);
@@ -152,75 +146,9 @@ impl FactorioParser {
             }
         }
         
-        // Create a minimal surface (in real implementation this would come from level.dat parsing)
-        save_state.surfaces.push(factorio_save_state::Surface {
-            name: "default".to_string(),
-            width: 1024,
-            height: 1024,
-            terrain_data: vec![0; 1024 * 1024],
-        });
-        
-        // Create a minimal force (in real implementation this would come from level.dat parsing)
-        save_state.forces.push(factorio_save_state::Force {
-            name: "player".to_string(),
-            research_progress: 0.5,
-            tech_unlocked: vec!["automation".to_string()],
-        });
-        
-        // Create some flow statistics (in real implementation this would come from level.dat parsing)
-        save_state.flow_statistics = Some(factorio_save_state::FlowStatistics {
-            production: vec![
-                factorio_save_state::ProductionEntry {
-                    prototype_id: 1,
-                    amount: 100.0,
-                },
-                factorio_save_state::ProductionEntry {
-                    prototype_id: 2,
-                    amount: 250.0,
-                }
-            ],
-            consumption: vec![
-                factorio_save_state::ConsumptionEntry {
-                    prototype_id: 3,
-                    amount: 50.0,
-                },
-                factorio_save_state::ConsumptionEntry {
-                    prototype_id: 4,
-                    amount: 125.0,
-                }
-            ],
-        });
-        
-        // Create some electric networks (in real implementation this would come from level.dat parsing)
-        save_state.electric_networks.push(factorio_save_state::ElectricNetwork {
-            id: 1,
-            power_consumption: 1000.0,
-            power_production: 2000.0,
-        });
-        
-        save_state.electric_networks.push(factorio_save_state::ElectricNetwork {
-            id: 2,
-            power_consumption: 500.0,
-            power_production: 1500.0,
-        });
-        
-        // Create some logistic networks (in real implementation this would come from level.dat parsing)
-        save_state.logistic_networks.push(factorio_save_state::LogisticNetwork {
-            id: 1,
-            request_count: 500,
-            supply_count: 400,
-        });
-        
-        save_state.logistic_networks.push(factorio_save_state::LogisticNetwork {
-            id: 2,
-            request_count: 300,
-            supply_count: 350,
-        });
-        
         Ok(())
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,12 +169,7 @@ mod tests {
         }
         let st = FactorioParser::parse(fixture()).unwrap();
         assert!(!st.level_init_data.is_empty());
-        // Test that we now populate more fields
-        assert!(st.map_seed.is_some());
-        assert!(st.tick.is_some());
-        assert!(!st.surfaces.is_empty());
-        assert!(!st.forces.is_empty());
-        assert!(st.flow_statistics.is_some());
+        assert!(st.version.is_some());
     }
 
     #[test]
