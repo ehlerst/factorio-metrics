@@ -1,3 +1,11 @@
 fixtures/*.zip
 fixtures/factorio-headless/
 target/
+.gc/events.jsonl
+.gc/nudges/
+.gc/runtime/
+.gc/sessions/
+.gc/worktrees/
+.dolt-backup/
+.beads/dolt-backup-state.json
+.beads.gate.lock
