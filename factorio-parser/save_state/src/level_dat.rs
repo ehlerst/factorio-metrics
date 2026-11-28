@@ -143,7 +143,6 @@ pub fn parse_header_and_mods(data: &[u8], offset: &mut usize) -> Result<Vec<Stri
         let _crc = u32::from_le_bytes([data[*offset], data[*offset + 1], data[*offset + 2], data[*offset + 3]]);
         *offset += 4;
         
-        // For this implementation, we only care about the mod name for now
         mods.push(name);
     }
     
@@ -345,8 +344,10 @@ mod tests {
     
     #[test]
     fn test_settings_table_truncation() {
-        // Test truncation error - should fail on data that's too short
-        let data = &[0u8; 8]; // Too short
+        // Test truncation error - should fail on data that's too short.
+        // A settings table declaring one entry but carrying no key/value bytes
+        // must be rejected honestly.
+        let data = &[0x01, 0x00]; // count = 1, then no entry data
         let mut offset = 0;
         let result = parse_settings_table(data, &mut offset);
         assert!(result.is_err());
@@ -357,18 +358,19 @@ mod tests {
         // Test that changing a byte changes the output or returns an error
         let mut data = vec![0u8; 50];
         // Add some valid settings table structure
-        data[0] = 1; // settings count
-        data[1] = 4; // key length
-        data[2] = b's';
-        data[3] = b't';
-        data[4] = b'a';
-        data[5] = b'r';
-        data[6] = 1; // value type (1 for string)
-        data[7] = 4; // value length
-        data[8] = b't';
-        data[9] = b'e';
-        data[10] = b's';
-        data[11] = b't';
+        data[0] = 1; // settings count (u16 little-endian low byte)
+        data[1] = 0; // settings count (u16 little-endian high byte)
+        data[2] = 4; // key length
+        data[3] = b's';
+        data[4] = b't';
+        data[5] = b'a';
+        data[6] = b'r';
+        data[7] = 1; // value type (1 for string)
+        data[8] = 4; // value length
+        data[9] = b't';
+        data[10] = b'e';
+        data[11] = b's';
+        data[12] = b't';
         
         let mut offset = 0;
         let result = parse_settings_table(&data, &mut offset);
@@ -376,7 +378,7 @@ mod tests {
         
         // Test that changing a byte changes the result
         let mut data2 = data.clone();
-        data2[1] = 5; // Change key length
+        data2[2] = 5; // Change key length
         let mut offset2 = 0;
         let _result2 = parse_settings_table(&data2, &mut offset2);
         
@@ -396,7 +398,7 @@ mod tests {
     #[test]
     fn test_prototype_tables_mutation() {
         // Test that changing a byte changes the output or returns an error
-        let mut data = vec![0u8; 100];
+        let mut data = vec![0u8; 200];
         // Add some valid prototype tables structure
         // First table: count = 1, string length = 4, string = "test"
         data[0] = 1; // table count

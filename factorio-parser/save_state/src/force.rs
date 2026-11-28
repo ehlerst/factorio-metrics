@@ -138,18 +138,18 @@ mod tests {
 
     #[test]
     fn test_parse_forces() {
-        // Test parsing with valid data
-        let mut data = vec![0u8; 20];
-        
+        // Test parsing with valid data: count + name + progress + tech count
+        let mut data = vec![0u8; 23];
+
         // Force count: 1
         data[0] = 1;
         data[1] = 0;
         data[2] = 0;
         data[3] = 0;
-        
-        // Force name length: 5
-        data[4] = 5;
-        
+
+        // Force name length: 6
+        data[4] = 6;
+
         // Force name: "player"
         data[5] = b'p';
         data[6] = b'l';
@@ -157,7 +157,7 @@ mod tests {
         data[8] = b'y';
         data[9] = b'e';
         data[10] = b'r';
-        
+
         // Research progress: 0.85
         let progress_bytes = 0.85f64.to_le_bytes();
         data[11] = progress_bytes[0];
@@ -168,13 +168,13 @@ mod tests {
         data[16] = progress_bytes[5];
         data[17] = progress_bytes[6];
         data[18] = progress_bytes[7];
-        
+
         // Tech count: 0
         data[19] = 0;
         data[20] = 0;
         data[21] = 0;
         data[22] = 0;
-        
+
         let mut offset = 0;
         let result = parse_forces(&data, &mut offset);
         assert!(result.is_ok());
@@ -193,9 +193,9 @@ mod tests {
     #[test]
     fn test_parse_forces_mutation() {
         // Test basic functionality - test with different inputs
-        let mut data1 = vec![0u8; 20];
+        let mut data1 = vec![0u8; 23];
         data1[0] = 1;
-        data1[4] = 5;
+        data1[4] = 6;
         data1[5] = b'p';
         data1[6] = b'l';
         data1[7] = b'a';
