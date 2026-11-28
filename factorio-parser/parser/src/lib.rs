@@ -358,6 +358,11 @@ mod tests {
         // These assertions should be updated once we have real parsing
         assert!(!content.mods.is_empty());
         assert_eq!(content.prototype_mappings.len(), 41);
+        
+        // Test that prototype mappings are not all empty
+        // At least some of them should have content
+        let non_empty_mappings: Vec<&Vec<String>> = content.prototype_mappings.iter().filter(|m| !m.is_empty()).collect();
+        assert!(!non_empty_mappings.is_empty(), "Some prototype mappings should not be empty");
     }
 
     #[test]

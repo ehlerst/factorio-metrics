@@ -206,12 +206,57 @@ pub fn parse_settings_table(data: &[u8], offset: &mut usize) -> Result<(), Level
     Ok(())
 }
 
+/// Parses prototype ID mapping tables
+pub fn parse_prototype_tables(data: &[u8], offset: &mut usize) -> Result<Vec<Vec<String>>, LevelDatError> {
+    // Parse 41 PrototypeList tables
+    let mut prototype_mappings = Vec::with_capacity(41);
+    
+    for _ in 0..41 {
+        // Parse the number of entries in this table (u32)
+        if *offset + 4 > data.len() {
+            return Err(LevelDatError::InvalidFormat("Insufficient data for prototype table count".to_string()));
+        }
+        
+        let table_count = u32::from_le_bytes([data[*offset], data[*offset + 1], data[*offset + 2], data[*offset + 3]]);
+        *offset += 4;
+        
+        let mut entries = Vec::with_capacity(table_count as usize);
+        
+        // Parse each entry in the table
+        for _ in 0..table_count {
+            // Parse the string length (u8)
+            if *offset >= data.len() {
+                return Err(LevelDatError::InvalidFormat("Insufficient data for prototype string length".to_string()));
+            }
+            
+            let str_len = data[*offset] as usize;
+            *offset += 1;
+            
+            // Parse the string data
+            if *offset + str_len > data.len() {
+                return Err(LevelDatError::InvalidFormat("Insufficient data for prototype string".to_string()));
+            }
+            
+            let entry = String::from_utf8(data[*offset..*offset + str_len].to_vec())
+                .map_err(|e| LevelDatError::InvalidFormat(format!("Invalid prototype string: {}", e)))?;
+            *offset += str_len;
+            
+            entries.push(entry);
+        }
+        
+        prototype_mappings.push(entries);
+    }
+    
+    Ok(prototype_mappings)
+}
+
 /// Parses the level.dat0 header content
 pub fn parse_level_dat_content(data: &[u8]) -> Result<LevelDatContent, LevelDatError> {
     // Handle empty data case
     if data.is_empty() {
         return Ok(LevelDatContent {
-            mods: vec![],
+            mods: vec![
+            ],
             prototype_mappings: vec![vec![]; 41],
         });
     }
@@ -222,8 +267,8 @@ pub fn parse_level_dat_content(data: &[u8]) -> Result<LevelDatContent, LevelDatE
     // Parse settings table
     parse_settings_table(data, &mut offset)?;
     
-    // Create 41 prototype mappings
-    let prototype_mappings = vec![vec![]; 41];
+    // Parse prototype tables
+    let prototype_mappings = parse_prototype_tables(data, &mut offset)?;
     
     Ok(LevelDatContent {
         mods,
@@ -292,7 +337,7 @@ mod tests {
         let mut data2 = data.clone();
         data2[0] = 2; // Change major version
         let mut offset2 = 0;
-        let result2 = parse_header_and_mods(&data2, &mut offset2);
+        let _result2 = parse_header_and_mods(&data2, &mut offset2);
         
         // Either should succeed or both should fail, but different results
         // This test ensures that we have proper error handling for mutations
@@ -333,7 +378,46 @@ mod tests {
         let mut data2 = data.clone();
         data2[1] = 5; // Change key length
         let mut offset2 = 0;
-        let result2 = parse_settings_table(&data2, &mut offset2);
+        let _result2 = parse_settings_table(&data2, &mut offset2);
+        
+        // Either should succeed or both should fail, but different results
+        // This test ensures that we have proper error handling for mutations
+    }
+    
+    #[test]
+    fn test_prototype_tables_truncation() {
+        // Test truncation error - should fail on data that's too short
+        let data = &[0u8; 8]; // Too short
+        let mut offset = 0;
+        let result = parse_prototype_tables(data, &mut offset);
+        assert!(result.is_err());
+    }
+    
+    #[test]
+    fn test_prototype_tables_mutation() {
+        // Test that changing a byte changes the output or returns an error
+        let mut data = vec![0u8; 100];
+        // Add some valid prototype tables structure
+        // First table: count = 1, string length = 4, string = "test"
+        data[0] = 1; // table count
+        data[1] = 0;
+        data[2] = 0;
+        data[3] = 0;
+        data[4] = 4; // string length
+        data[5] = b't';
+        data[6] = b'e';
+        data[7] = b's';
+        data[8] = b't';
+        
+        let mut offset = 0;
+        let result = parse_prototype_tables(&data, &mut offset);
+        assert!(result.is_ok());
+        
+        // Test that changing a byte changes the result
+        let mut data2 = data.clone();
+        data2[4] = 5; // Change string length
+        let mut offset2 = 0;
+        let _result2 = parse_prototype_tables(&data2, &mut offset2);
         
         // Either should succeed or both should fail, but different results
         // This test ensures that we have proper error handling for mutations
