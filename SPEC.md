@@ -206,6 +206,57 @@ After header, mod table, and startup settings table, `Map::load` deserializes 41
 5. level-init.dat (717.9 KB, header `02 00 01 00 11 00 00 00 00 00 08 66...` —
    "freep lay" visible) structure: separate bead fm-mb3.
 
+## Surface & Force Binary Layout
+
+### Surface Binary Layout
+
+Surfaces in Factorio save files are represented in the level.dat stream and contain:
+
+1. **Surface header**:
+   - Surface ID (u16)
+   - Surface name (string)
+   - Surface properties (various fields including map generation settings)
+
+2. **Surface data**:
+   - Chunk data (1 MiB chunks)
+   - Tile data with position and ID information
+   - Entity data
+   - Various surface-specific structures
+
+3. **Surface structure fields** (from Surface.cpp):
+   - Chunk data structures (see `getChunk`)
+   - Tile data (see `getEffectiveTileID` and `getBuildableTileToCoverID`)
+   - Entity data (see `addEntity`, `setupEntity`, etc.)
+
+### Force Binary Layout
+
+Forces are stored in the ForceManager and ForceData structures and contain:
+
+1. **ForceData structure fields** (from ForceData.cpp):
+   - Force ID (u8)
+   - Force name (string)
+   - Force properties (technologies, recipes, etc.)
+   - Force statistics (production, consumption, etc.)
+   - Force inventory data
+   - Force-related containers (logistics, construction, etc.)
+
+2. **Key ForceData fields**:
+   - Name (std::string)
+   - ID (ForceID)
+   - Technology data (Technologies)
+   - Recipe data (std::vector<Recipe>)
+   - Inventory data (LinkedInventories)
+   - Logistic data (LogisticManager)
+   - Construction data (ConstructionManager)
+   - Visibility data (VisibilityData)
+   - Evolution factors (std::map<SurfaceIndex,EvolutionFactors>)
+   - Quality unlocking data (std::vector<char>)
+   - Space location unlocking data (std::vector<char>)
+   - Various counters and statistics
+   - Modifiers and settings
+
+The Force structure is typically stored in a vector with index-based access, where the index represents the force ID and the data is accessed through the ForceManager's sorted force data list.
+
 ## References
 - Factorio save file format documentation (to be determined)
 - Existing Factorio modding tools for reference
