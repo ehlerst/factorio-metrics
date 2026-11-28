@@ -171,9 +171,9 @@ dependencies = [
 name = "factorio-metrics"
 version = "0.1.0"
 dependencies = [
+ "factorio-parser",
  "factorio-save-state",
  "prometheus",
- "thiserror",
 ]
 
 [[package]]

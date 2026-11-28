@@ -5,5 +5,7 @@ edition = "2021"
 
 [dependencies]
 prometheus = "0.13"
-thiserror = "1.0"
 factorio-save-state = { path = "../save_state" }
+
+[dev-dependencies]
+factorio-parser = { path = "../parser" }
