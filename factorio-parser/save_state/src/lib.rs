@@ -1,7 +1,9 @@
 //! Save state parsing for Factorio save files
 
 pub mod level_init;
+pub mod level_dat;
 pub use level_init::{parse_save_file_header, HeaderError, SaveFileHeader};
+pub use level_dat::{LevelDatContent, LevelDatError};
 
 
 /// Represents parsed save state data
@@ -14,6 +16,8 @@ pub struct FactorioSaveState {
     pub tick: Option<u64>,
     /// Level initialization data
     pub level_init_data: Vec<u8>,
+    /// Level dat content (mod tables, prototype ID mappings)
+    pub level_dat_content: Option<LevelDatContent>,
     /// Flow statistics (production/consumption)
     pub flow_statistics: Option<FlowStatistics>,
     /// Surfaces information  
@@ -94,6 +98,7 @@ impl FactorioSaveState {
             map_seed: None,
             tick: None,
             level_init_data: Vec::new(),
+            level_dat_content: None,
             flow_statistics: None,
             surfaces: Vec::new(),
             forces: Vec::new(),
