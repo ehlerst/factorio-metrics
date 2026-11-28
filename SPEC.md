@@ -196,6 +196,80 @@ After header, mod table, and startup settings table, `Map::load` deserializes 41
 
 (See `/home/tim/git/factorio-decompile/src/Map.cpp` lines 2701–3618 for the exact `savedIDMapping` loader calls and entry format.)
 
+## FlowStatistics Binary Layout
+
+### FlowStatistics Structure Overview
+
+From the decompiled C++ source, FlowStatistics is a template class that tracks production and consumption statistics for different prototype types. The key FlowStatistics implementations we're interested in are:
+
+1. `FlowStatistics<IDWithQuality<ID<ItemPrototype,unsigned_short>>,unsigned_long,void>` - Tracks item production/consumption with quality information
+2. `FlowStatistics<ID<FluidPrototype,unsigned_short>,double,void>` - Tracks fluid production/consumption
+3. `FlowStatistics<ID<EntityPrototype,unsigned_short>,double,void>` - Tracks entity production/consumption
+
+### FlowStatistics Binary Layout Details
+
+Based on the decompiled source code, the FlowStatistics binary layout is as follows:
+
+#### Structure Fields (Offsets in memory)
+1. **Header Fields** (0x0 - 0x7F):
+   - Multiple Precision objects (8 bytes each) for different time windows
+   - Each Precision object contains:
+     - `buffer` (pointer to data buffer)
+     - `size` (buffer size)
+     - `capacity` (buffer capacity)
+     - `data` (array of values)
+
+2. **Statistics Fields** (0x80 - 0x3FF):
+   - Data structures for various time intervals (rolling buffers)
+   - Different precision levels for different time granularities
+   - Storage for item/fluid/entity counts over time
+
+3. **Data Storage**:
+   - The actual data is stored in buffers that are managed by the Precision objects
+   - Each buffer stores counts/flow data for different prototype IDs
+   - The buffers are organized as key-value pairs with prototype IDs as keys and counts as values
+
+4. **Layout Analysis**:
+   - The class contains 10 Precision objects (at 0x80, 0x100, 0x180, 0x200, 0x280, 0x300, 0x380, 0x400, 0x480, 0x500)
+   - Each Precision object manages data for different time intervals
+   - The specific time intervals and their resolutions are:
+     - 1 tick interval (0x80)
+     - 12 ticks interval (0x100)
+     - 120 ticks interval (0x180)
+     - 1800 ticks interval (0x200)
+     - 36000 ticks interval (0x280)
+     - 180000 ticks interval (0x300)
+     - 720000 ticks interval (0x380)
+
+5. **Data Structure for Flow Statistics**:
+   - The actual data structure consists of:
+     - A map-like structure where keys are prototype IDs (with quality for items)
+     - Values are the accumulated counts/flows for those prototypes
+     - The flow data is stored in a buffer that is updated when items are produced/consumed
+     - Quality information is encoded in the ID structure
+
+6. **Storage Format**:
+   - Prototype IDs are stored in a compressed format (as unsigned_short)
+   - For items with quality, the quality information is encoded in the ID
+   - For fluids, the fluid ID is stored as an unsigned_short
+   - For entities, the entity ID is stored as an unsigned_short
+   - The counts are stored as unsigned_long (for items) or double (for fluids/entities)
+
+7. **Binary Format**:
+   - The binary layout follows a pattern where:
+     - Header fields are initialized to zero
+     - The Precision objects are initialized with different buffer sizes for different time granularities
+     - The actual data is stored in a dynamic data structure that can be loaded and saved
+     - The data structure contains a mapping between prototype IDs and their respective flow counts
+
+8. **Key Details**:
+   - Each Precision object manages a specific time resolution
+   - The data is stored in a way that allows efficient access to recent flow statistics
+   - The class supports both input and output flow statistics (production vs consumption)
+   - The quality information for items is stored in a separate ID structure that includes quality flags
+
+The FlowStatistics class is primarily used to track production and consumption of items, fluids, and entities in the game, with data stored in rolling buffers for different time intervals to provide historical flow statistics.
+
 ## Open Questions
 1. Exact grammar of the level.dat0 string/mod table (hash payload roles).
 2. Meaning of `level.datmetadata` bytes 4..8 (always 0 so far).

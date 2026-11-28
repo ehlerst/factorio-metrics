@@ -2,8 +2,12 @@
 
 pub mod level_init;
 pub mod level_dat;
+pub mod surface;
+pub mod force;
 pub use level_init::{parse_save_file_header, HeaderError, SaveFileHeader};
 pub use level_dat::{LevelDatContent, LevelDatError};
+pub use surface::{Surface, SurfaceError};
+pub use force::{Force, ForceError};
 
 
 /// Represents parsed save state data
@@ -55,23 +59,6 @@ pub struct ProductionEntry {
 pub struct ConsumptionEntry {
     pub prototype_id: u32,
     pub amount: f64,
-}
-
-/// Surface information
-#[derive(Debug, Clone)]
-pub struct Surface {
-    pub name: String,
-    pub width: u32,
-    pub height: u32,
-    pub terrain_data: Vec<u8>,
-}
-
-/// Force information
-#[derive(Debug, Clone)]
-pub struct Force {
-    pub name: String,
-    pub research_progress: f64,
-    pub tech_unlocked: Vec<String>,
 }
 
 /// Electric network data
@@ -128,5 +115,30 @@ mod tests {
         assert!(state.logistic_networks.is_empty());
         assert!(state.map_width.is_none());
         assert!(state.map_height.is_none());
+    }
+
+    #[test]
+    fn test_flow_statistics_struct() {
+        let production_entry = ProductionEntry {
+            prototype_id: 1,
+            amount: 100.0,
+        };
+        
+        let consumption_entry = ConsumptionEntry {
+            prototype_id: 2,
+            amount: 50.0,
+        };
+        
+        let flow_stats = FlowStatistics {
+            production: vec![production_entry],
+            consumption: vec![consumption_entry],
+        };
+        
+        assert_eq!(flow_stats.production.len(), 1);
+        assert_eq!(flow_stats.consumption.len(), 1);
+        assert_eq!(flow_stats.production[0].prototype_id, 1);
+        assert_eq!(flow_stats.production[0].amount, 100.0);
+        assert_eq!(flow_stats.consumption[0].prototype_id, 2);
+        assert_eq!(flow_stats.consumption[0].amount, 50.0);
     }
 }
