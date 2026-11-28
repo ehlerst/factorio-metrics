@@ -182,8 +182,9 @@ impl FactorioParser {
         // Parse surfaces and forces from level.dat content
         let level_dat_bytes = Self::inflate_level_chunks_from_archive(archive, Some(1))?.0;
         if !level_dat_bytes.is_empty() {
+            let mut offset = 0;
             // Parse surfaces
-            match factorio_save_state::surface::parse_surfaces(&level_dat_bytes) {
+            match factorio_save_state::surface::parse_surfaces(&level_dat_bytes, &mut offset) {
                 Ok(surfaces) => {
                     save_state.surfaces = surfaces;
                 }
@@ -193,7 +194,7 @@ impl FactorioParser {
             }
             
             // Parse forces
-            match factorio_save_state::force::parse_forces(&level_dat_bytes) {
+            match factorio_save_state::force::parse_forces(&level_dat_bytes, &mut offset) {
                 Ok(forces) => {
                     save_state.forces = forces;
                 }
