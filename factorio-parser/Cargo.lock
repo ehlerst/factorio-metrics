@@ -192,6 +192,7 @@ dependencies = [
 name = "factorio-save-state"
 version = "0.1.0"
 dependencies = [
+ "factorio-varint",
  "flate2",
  "zip",
 ]
