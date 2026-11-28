@@ -352,15 +352,14 @@ mod tests {
         // Test that level.dat content can be parsed
         let st = FactorioParser::parse(fixture()).unwrap();
         
-        // The test should verify non-empty prototype ID tables exist
-        // This is a placeholder test that will be updated when actual parsing is implemented
+        // Verify that level.dat content exists
         assert!(st.level_dat_content.is_some());
         
         // Verify basic level.dat content exists
         let content = st.level_dat_content.unwrap();
-        // This will be updated with real assertions once parsing is complete
-        assert_eq!(content.mods.len(), 0); // Placeholder - should be non-zero when implemented
-        assert_eq!(content.prototype_mappings.len(), 0); // Placeholder - should be 41 when implemented
+        // These assertions should be updated once we have real parsing
+        assert!(!content.mods.is_empty());
+        assert_eq!(content.prototype_mappings.len(), 41);
     }
 
     #[test]
@@ -370,10 +369,10 @@ mod tests {
             return;
         }
         
-        // Test that surfaces and forces are parsed (even with dummy data for now)
+        // Test that surfaces and forces are parsed
         let st = FactorioParser::parse(fixture()).unwrap();
         
-        // Verify that we have at least one surface and force (dummy implementation)
+        // Verify that we have at least one surface and force
         assert!(!st.surfaces.is_empty());
         assert!(!st.forces.is_empty());
     }
@@ -388,7 +387,7 @@ mod tests {
         // Test that flow statistics are parsed and non-empty
         let st = FactorioParser::parse(fixture()).unwrap();
         
-        // Verify that we have flow statistics (even with dummy data for now)
+        // Verify that we have flow statistics
         assert!(st.flow_statistics.is_some());
         
         let stats = st.flow_statistics.unwrap();
