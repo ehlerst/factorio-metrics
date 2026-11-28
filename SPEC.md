@@ -122,6 +122,80 @@ and ends with a u32 index array (values ≤ ~0x1bac ≈ 7084). Header:
 00000010: 6c61 7904                                lay.
 ```
 
+## Binary Layout of level.dat0 (RE: fm-29e, verified)
+
+### level.dat0 Header Structure (`fixtures/factorio-save.zip` `_autosave5/level.dat0`)
+
+Each `level.datN` zip member is a raw zlib stream (`78 01 ...`). Concatenating all `level.dat0..N` inflated chunks yields the logical `level.dat` stream (see `factorio-stream::read_full_level_stream`).
+
+First bytes of decompressed `level.dat0`:
+```
+0000: 02 00 01 00 18 00 01 00 00 00 08 66 72 65 65 70  |...........freep|
+0010: 6c 61 79 04 62 61 73 65 01 00 00 00 00 00 00 01  |lay.base........|
+0020: 02 01 18 00 57 01 00 03 00 00 a0 00 11 04 62 61  |....W.........ba|
+0030: 73 65 02 01 18 3d 6d 5c e6 0e 65 6c 65 76 61 74  |se...=m\..elevat|
+```
+
+Verified header field order (`parse_save_file_header`):
+1. `0x00..0x02` (`u16 LE`): `major` = `2`
+2. `0x02..0x04` (`u16 LE`): `minor` = `1`
+3. `0x04..0x06` (`u16 LE`): `build/patch` = `24` (`0x0018`; `0x0011` in `level-init.dat`)
+4. `0x06..0x0a` (`u32 LE`): `1` (`0` in `level-init.dat`)
+5. `0x0a` (`u8` len = `8`): `scenario` = `"freeplay"` (`0x0b..0x13`)
+6. `0x13` (`u8` len = `4`): `base_mod` = `"base"` (`0x14..0x18`)
+
+### Mod Table (at `0x2c` in fixture)
+- `0x2c` (`u8` / `SpaceOptimized` count = `0x11` = 17 mods):
+- Each mod entry: `[u8 name_len][name_utf8][SpaceOptimized/varint version_major][minor][patch][u32_le crc]`
+  - Example: `04 "base" 02 01 18 3d 6d 5c e6` (`2.1.24`, CRC `0xe65c6d3d`), `0e "elevated-rails" 02 01 18 3a 6b 2d 55`, `04 "flib" 00 11 02 1d 76 47 cb` (`0.17.2`).
+  - Note: version components use Factorio `SpaceOptimized` varint encoding (check `Map.cpp` / `ModVersion` for `0xff`-escaped multi-byte cases).
+
+### Prototype ID Tables (`Map.cpp:2701-3618`, `PrototypeList<T>::savedIDMapping`)
+After header, mod table, and startup settings table, `Map::load` deserializes 41 prototype ID mapping tables in this exact order:
+1. `CustomInputPrototype`
+2. `EquipmentGridPrototype`
+3. `ItemPrototype`
+4. `CollisionLayerPrototype`
+5. `AirbornePollutantPrototype`
+6. `TilePrototype`
+7. `DecorativePrototype`
+8. `TechnologyPrototype`
+9. `EntityPrototype`
+10. `ParticlePrototype`
+11. `RecipeCategory`
+12. `ItemSubGroup`
+13. `ItemGroup`
+14. `FluidPrototype`
+15. `VirtualSignalPrototype`
+16. `AmmoCategory`
+17. `FuelCategory`
+18. `ResourceCategory`
+19. `EquipmentPrototype`
+20. `NamedNoiseFunction`
+21. `NamedNoiseExpression`
+22. `AutoplaceControl`
+23. `DamageType`
+24. `RecipePrototype`
+25. `ModuleCategory`
+26. `EquipmentCategory`
+27. `ModSettingPrototype`
+28. `TrivialSmokePrototype`
+29. `AsteroidChunkPrototype`
+30. `QualityPrototype`
+31. `SurfacePropertyPrototype`
+32. `SpaceLocationPrototype`
+33. `SpaceConnectionPrototype`
+34. `ProcessionLayerInheritanceGroup`
+35. `ProcessionPrototype`
+36. `ActiveTriggerPrototype`
+37. `ShortcutPrototype`
+38. `BurnerUsagePrototype`
+39. `SurfacePrototype`
+40. `ModData`
+41. `CustomEventPrototype`
+
+(See `/home/tim/git/factorio-decompile/src/Map.cpp` lines 2701–3618 for the exact `savedIDMapping` loader calls and entry format.)
+
 ## Open Questions
 1. Exact grammar of the level.dat0 string/mod table (hash payload roles).
 2. Meaning of `level.datmetadata` bytes 4..8 (always 0 so far).
