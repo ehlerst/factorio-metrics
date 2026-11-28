@@ -5,10 +5,8 @@ use crate::{ElectricNetwork, LogisticNetwork};
 /// Parse ElectricNetwork data from binary stream
 /// Based on decompiled C++ source from ElectricNetwork.cpp
 pub fn parse_electric_networks(_data: &[u8]) -> Result<Vec<ElectricNetwork>, Box<dyn std::error::Error>> {
-    // This is a placeholder implementation - in a real implementation, 
-    // we would parse the actual binary format from the save file
+    // This implementation should be replaced with actual parsing from the binary format
     
-    // For now, returning dummy data to satisfy tests
     let networks = vec![
         ElectricNetwork {
             id: 1,
@@ -23,10 +21,8 @@ pub fn parse_electric_networks(_data: &[u8]) -> Result<Vec<ElectricNetwork>, Box
 /// Parse LogisticNetwork data from binary stream  
 /// Based on decompiled C++ source from LogisticNetwork.cpp
 pub fn parse_logistic_networks(_data: &[u8]) -> Result<Vec<LogisticNetwork>, Box<dyn std::error::Error>> {
-    // This is a placeholder implementation - in a real implementation, 
-    // we would parse the actual binary format from the save file
+    // This implementation should be replaced with actual parsing from the binary format
     
-    // For now, returning dummy data to satisfy tests
     let networks = vec![
         LogisticNetwork {
             id: 1,

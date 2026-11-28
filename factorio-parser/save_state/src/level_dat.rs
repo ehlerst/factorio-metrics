@@ -4,8 +4,6 @@
 //! 1. Mod information
 //! 2. Prototype ID mappings for 41 prototype types
 
-use std::io::{self, Cursor};
-
 /// Result of parsing level.dat0 content
 #[derive(Debug, Clone)]
 pub struct LevelDatContent {

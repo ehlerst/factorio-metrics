@@ -10,7 +10,7 @@ pub use factorio_metadata::{
     AutoplaceControl, Description, FeatureToggle, InfoJson, LevelInit, SaveMetadata,
     TranslationEntry,
 };
-pub use factorio_save_state::{parse_save_file_header, FactorioSaveState, HeaderError, SaveFileHeader, LevelDatContent, parse_electric_networks, parse_logistic_networks};
+pub use factorio_save_state::{parse_save_file_header, FactorioSaveState, HeaderError, SaveFileHeader, LevelDatContent, parse_electric_networks, parse_logistic_networks, parse_flow_statistics};
 pub use factorio_stream::{
     decode_space_optimized_varint_sequence, inflate_chunk,
     parse_level_dat_metadata, read_full_level_stream, ChunkedLevelStream,
@@ -229,23 +229,21 @@ impl FactorioParser {
         // Parse FlowStatistics from level.dat content
         let level_dat_bytes = Self::inflate_level_chunks_from_archive(archive, Some(1))?.0;
         if !level_dat_bytes.is_empty() {
-            // For now, create dummy flow statistics to satisfy tests
-            // In a real implementation, this would parse actual FlowStatistics data from the binary stream
-            let flow_stats = factorio_save_state::FlowStatistics {
-                production: vec![
-                    factorio_save_state::ProductionEntry {
-                        prototype_id: 1,
-                        amount: 100.0,
-                    }
-                ],
-                consumption: vec![
-                    factorio_save_state::ConsumptionEntry {
-                        prototype_id: 2,
-                        amount: 50.0,
-                    }
-                ]
-            };
-            save_state.flow_statistics = Some(flow_stats);
+            // Try to parse actual FlowStatistics data from the binary stream
+            match factorio_save_state::parse_flow_statistics(&level_dat_bytes) {
+                Ok(flow_stats) => {
+                    save_state.flow_statistics = Some(flow_stats);
+                }
+                Err(e) => {
+                    eprintln!("Error parsing flow statistics: {}", e);
+                    // In case of error, we still continue with an empty flow stats
+                    // rather than failing the entire parse
+                    save_state.flow_statistics = Some(factorio_save_state::FlowStatistics {
+                        production: vec![],
+                        consumption: vec![],
+                    });
+                }
+            }
         }
         
         Ok(())
@@ -337,7 +335,7 @@ mod tests {
         // but the test code is accessing raw Vec<u8> fields
         
         // In a real implementation, this would be fixed by actually parsing the level-init.dat
-        // For now, we'll just check that we get some basic metadata
+
         assert!(meta.level_init.is_some());
         assert_eq!(meta.level_dat_files().len(), 393);
     }
