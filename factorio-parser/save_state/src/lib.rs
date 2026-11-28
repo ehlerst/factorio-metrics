@@ -4,10 +4,12 @@ pub mod level_init;
 pub mod level_dat;
 pub mod surface;
 pub mod force;
+pub mod network;
 pub use level_init::{parse_save_file_header, HeaderError, SaveFileHeader};
 pub use level_dat::{LevelDatContent, LevelDatError};
 pub use surface::{Surface, SurfaceError};
 pub use force::{Force, ForceError};
+pub use network::{parse_electric_networks, parse_logistic_networks};
 
 
 /// Represents parsed save state data
@@ -75,6 +77,34 @@ pub struct LogisticNetwork {
     pub id: u32,
     pub request_count: u64,
     pub supply_count: u64,
+}
+
+/// ID with quality structure
+#[derive(Debug, Clone)]
+pub struct IdWithQuality {
+    pub prototype_id: u32,
+    pub quality: u32,
+}
+
+/// Flow statistics template - tracks production/consumption over time
+#[derive(Debug, Clone)]
+pub struct FlowStatisticsTemplate {
+    pub production: Vec<f64>,
+    pub consumption: Vec<f64>,
+}
+
+/// Logistic supply item state
+#[derive(Debug, Clone)]
+pub struct LogisticSupplyItemState {
+    pub item_id: u32,
+    pub amount: f64,
+}
+
+/// Requests for specific item
+#[derive(Debug, Clone)]
+pub struct RequestsForItem {
+    pub item_id: u32,
+    pub count: u64,
 }
 
 impl FactorioSaveState {

@@ -28,6 +28,18 @@ pub struct FactorioMetricsCollector {
     
     /// Logistic network count gauge
     logistic_network_count: IntGauge,
+    
+    /// Total power consumption gauge
+    total_power_consumption: IntGauge,
+    
+    /// Total power production gauge
+    total_power_production: IntGauge,
+    
+    /// Total logistic requests gauge
+    total_logistic_requests: IntGauge,
+    
+    /// Total logistic supplies gauge
+    total_logistic_supplies: IntGauge,
 }
 
 impl FactorioMetricsCollector {
@@ -42,6 +54,10 @@ impl FactorioMetricsCollector {
         let force_count = IntGauge::new("factorio_force_count", "Number of forces").unwrap();
         let electric_network_count = IntGauge::new("factorio_electric_network_count", "Number of electric networks").unwrap();
         let logistic_network_count = IntGauge::new("factorio_logistic_network_count", "Number of logistic networks").unwrap();
+        let total_power_consumption = IntGauge::new("factorio_total_power_consumption", "Total power consumption").unwrap();
+        let total_power_production = IntGauge::new("factorio_total_power_production", "Total power production").unwrap();
+        let total_logistic_requests = IntGauge::new("factorio_total_logistic_requests", "Total logistic requests").unwrap();
+        let total_logistic_supplies = IntGauge::new("factorio_total_logistic_supplies", "Total logistic supplies").unwrap();
         
         Self {
             saves_parsed,
@@ -52,6 +68,10 @@ impl FactorioMetricsCollector {
             force_count,
             electric_network_count,
             logistic_network_count,
+            total_power_consumption,
+            total_power_production,
+            total_logistic_requests,
+            total_logistic_supplies,
         }
     }
 
@@ -77,6 +97,18 @@ impl FactorioMetricsCollector {
         self.force_count.set(save_state.forces.len() as i64);
         self.electric_network_count.set(save_state.electric_networks.len() as i64);
         self.logistic_network_count.set(save_state.logistic_networks.len() as i64);
+        
+        // Calculate total power consumption and production from electric networks
+        let total_power_consumption: f64 = save_state.electric_networks.iter().map(|n| n.power_consumption).sum();
+        let total_power_production: f64 = save_state.electric_networks.iter().map(|n| n.power_production).sum();
+        self.total_power_consumption.set(total_power_consumption as i64);
+        self.total_power_production.set(total_power_production as i64);
+        
+        // Calculate total logistic requests and supplies from logistic networks
+        let total_logistic_requests: u64 = save_state.logistic_networks.iter().map(|n| n.request_count).sum();
+        let total_logistic_supplies: u64 = save_state.logistic_networks.iter().map(|n| n.supply_count).sum();
+        self.total_logistic_requests.set(total_logistic_requests as i64);
+        self.total_logistic_supplies.set(total_logistic_supplies as i64);
         
         // Collect all metrics
         let mut buffer = Vec::new();

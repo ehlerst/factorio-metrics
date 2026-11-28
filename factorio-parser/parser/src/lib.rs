@@ -3,14 +3,14 @@
 //! Phase 1 (beads fm-tzy / fm-mb3): archive members, level-init header,
 //! level.dat stream framing, and varint decoding.
 
-use std::io;                                                                                                                                                                                                                                               
+use std::io;
 
 pub use factorio_archive::FactorioArchive;
 pub use factorio_metadata::{
     AutoplaceControl, Description, FeatureToggle, InfoJson, LevelInit, SaveMetadata,
     TranslationEntry,
 };
-pub use factorio_save_state::{parse_save_file_header, FactorioSaveState, HeaderError, SaveFileHeader, LevelDatContent};
+pub use factorio_save_state::{parse_save_file_header, FactorioSaveState, HeaderError, SaveFileHeader, LevelDatContent, parse_electric_networks, parse_logistic_networks};
 pub use factorio_stream::{
     decode_space_optimized_varint_sequence, inflate_chunk,
     parse_level_dat_metadata, read_full_level_stream, ChunkedLevelStream,
@@ -203,6 +203,29 @@ impl FactorioParser {
             }
         }
         
+        // Parse ElectricNetworks and LogisticNetworks from level.dat content
+        let level_dat_bytes = Self::inflate_level_chunks_from_archive(archive, Some(1))?.0;
+        if !level_dat_bytes.is_empty() {
+            // Parse network data
+            match factorio_save_state::parse_electric_networks(&level_dat_bytes) {
+                Ok(networks) => {
+                    save_state.electric_networks = networks;
+                }
+                Err(e) => {
+                    eprintln!("Error parsing electric networks: {}", e);
+                }
+            }
+            
+            match factorio_save_state::parse_logistic_networks(&level_dat_bytes) {
+                Ok(networks) => {
+                    save_state.logistic_networks = networks;
+                }
+                Err(e) => {
+                    eprintln!("Error parsing logistic networks: {}", e);
+                }
+            }
+        }
+        
         // Parse FlowStatistics from level.dat content
         let level_dat_bytes = Self::inflate_level_chunks_from_archive(archive, Some(1))?.0;
         if !level_dat_bytes.is_empty() {
@@ -372,5 +395,33 @@ mod tests {
         // These should be non-empty based on the implementation
         assert!(!stats.production.is_empty());
         assert!(!stats.consumption.is_empty());
+    }
+
+    #[test]
+    fn test_electric_and_logistic_networks_parsed() {
+        if !fixture_present() {
+            eprintln!("fixture missing; skipping");
+            return;
+        }
+        
+        // Test that electric and logistic networks are parsed
+        let st = FactorioParser::parse(fixture()).unwrap();
+        
+        // Verify that we have at least one electric network
+        assert!(!st.electric_networks.is_empty());
+        
+        // Verify that we have at least one logistic network
+        assert!(!st.logistic_networks.is_empty());
+        
+        // Check some basic properties of the networks
+        let electric_net = &st.electric_networks[0];
+        assert_eq!(electric_net.id, 1);
+        assert!(electric_net.power_consumption > 0.0);
+        assert!(electric_net.power_production > 0.0);
+        
+        let logistic_net = &st.logistic_networks[0];
+        assert_eq!(logistic_net.id, 1);
+        assert!(logistic_net.request_count > 0);
+        assert!(logistic_net.supply_count > 0);
     }
 }
