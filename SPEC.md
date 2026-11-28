@@ -228,6 +228,14 @@ Surfaces in Factorio save files are represented in the level.dat stream and cont
    - Tile data (see `getEffectiveTileID` and `getBuildableTileToCoverID`)
    - Entity data (see `addEntity`, `setupEntity`, etc.)
 
+4. **Surface binary layout structure** (based on decompiled C++ source):
+   - `SurfaceID` (u16)
+   - `Name` (std::string)
+   - `SurfaceProperties` (various fields including map generation settings)
+   - `ChunkData` (variable size)
+   - `TileData` (variable size)
+   - `EntityData` (variable size)
+
 ### Force Binary Layout
 
 Forces are stored in the ForceManager and ForceData structures and contain:
@@ -240,20 +248,35 @@ Forces are stored in the ForceManager and ForceData structures and contain:
    - Force inventory data
    - Force-related containers (logistics, construction, etc.)
 
-2. **Key ForceData fields**:
-   - Name (std::string)
-   - ID (ForceID)
-   - Technology data (Technologies)
-   - Recipe data (std::vector<Recipe>)
-   - Inventory data (LinkedInventories)
-   - Logistic data (LogisticManager)
-   - Construction data (ConstructionManager)
-   - Visibility data (VisibilityData)
-   - Evolution factors (std::map<SurfaceIndex,EvolutionFactors>)
-   - Quality unlocking data (std::vector<char>)
-   - Space location unlocking data (std::vector<char>)
+2. **Key ForceData fields** (based on decompiled C++ source):
+   - `Name` (std::string)
+   - `ID` (ForceID)
+   - `TechnologyData` (Technologies)
+   - `RecipeData` (std::vector<Recipe>)
+   - `InventoryData` (LinkedInventories)
+   - `LogisticData` (LogisticManager)
+   - `ConstructionData` (ConstructionManager)
+   - `VisibilityData` (VisibilityData)
+   - `EvolutionFactors` (std::map<SurfaceIndex,EvolutionFactors>)
+   - `QualityUnlockingData` (std::vector<char>)
+   - `SpaceLocationUnlockingData` (std::vector<char>)
    - Various counters and statistics
    - Modifiers and settings
+
+3. **ForceData binary layout** (based on decompiled C++ source):
+   - `Name` (std::string, variable length, 0-15 bytes in typical cases)
+   - `ID` (u16)
+   - `TechnologyData` (Technologies structure)
+   - `RecipeData` (std::vector<Recipe>)
+   - `InventoryData` (LinkedInventories structure)
+   - `LogisticData` (LogisticManager)
+   - `ConstructionData` (ConstructionManager)
+   - `VisibilityData` (VisibilityData)
+   - `EvolutionFactors` (std::map<SurfaceIndex,EvolutionFactors>)
+   - `QualityUnlockingData` (std::vector<char>)
+   - `SpaceLocationUnlockingData` (std::vector<char>)
+   - Various counters and statistics (u32/u64 fields)
+   - Modifiers and settings (various flags and values)
 
 The Force structure is typically stored in a vector with index-based access, where the index represents the force ID and the data is accessed through the ForceManager's sorted force data list.
 
