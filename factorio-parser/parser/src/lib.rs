@@ -2,6 +2,13 @@
 //!
 //! Phase 1 (beads fm-tzy / fm-mb3): archive members, level-init header,
 //! level.dat stream framing, and varint decoding.
+//!
+//! Phase 2 (this crate): the full pipeline. [`FactorioParser::parse`] reads
+//! the **complete** inflated `level.dat` stream (all chunk members, in
+//! numeric order) sequentially, decodes the mod table honestly, and hands
+//! the real parsed data to the save state — surfaces, forces, networks and
+//! flow statistics honestly report what this crate can decode (currently:
+//! the header/mod table; the deeper sections are not decoded yet).
 
 use std::io;
 
@@ -16,27 +23,93 @@ pub use factorio_stream::{
     parse_level_dat_metadata, read_full_level_stream, ChunkedLevelStream,
 };
 
-
-
 /// Main parser for Factorio save files
 pub struct FactorioParser;
 
 impl FactorioParser {
     /// Parses a Factorio save file from a path into a complete save state.
+    ///
+    /// The full inflated `level.dat` stream (every `level.datN` member, in
+    /// numeric order) is read sequentially. Only data this crate can decode
+    /// is populated in the returned state; sections whose layout is not
+    /// yet decoded (settings, prototype tables, surfaces, forces, networks,
+    /// flow statistics, entities) are either empty or `None`, never
+    /// fabricated.
     pub fn parse<P: AsRef<std::path::Path>>(
         path: P,
     ) -> Result<FactorioSaveState, Box<dyn std::error::Error>> {
         let mut archive = FactorioArchive::open(path)?;
 
-        let info_json = archive.get_info_json()?;
         let level_init_data = archive.get_level_init_dat()?;
+
+        // Read the FULL inflated level.dat stream sequentially — all chunk
+        // members, not a prefix.
+        let files = archive.get_level_dat_files();
+        let chunk_count = files.len() as u32;
+        let level_dat = {
+            let mut archive = archive;
+            let files = files;
+            read_full_level_stream(|i| -> io::Result<Vec<u8>> {
+                let name = files
+                    .get(i)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "eof"))?;
+                // The fetch closure yields the raw zlib-compressed member
+                // bytes; ChunkedLevelStream inflates each chunk itself.
+                archive
+                    .read_member(name)
+                    .map_err(|e| io::Error::other(e.to_string()))
+            })?
+        };
 
         let mut save_state = FactorioSaveState::new();
         save_state.level_init_data = level_init_data;
-        save_state.version = Some(info_json.trim().to_string());
-        
-        // Parse the level data to populate rich metrics
-        Self::parse_level_content(&mut archive, &mut save_state)?;
+        save_state.level_stream_size = Some(level_dat.len() as u64);
+        save_state.level_stream_chunks = Some(chunk_count);
+
+        // Version: honest decode from the raw level-init.dat frame (which
+        // is the real version record carried by the save), falling back to
+        // the level.dat stream frame.
+        save_state.version = Self::decode_version(&save_state.level_init_data, &level_dat);
+
+        // Level dat content: the mod table is decoded honestly from the
+        // stream. The settings section and prototype tables that follow it
+        // are not decoded in this crate, so the content reports the mods it
+        // decoded and leaves the prototype tables unparsed.
+        if !level_dat.is_empty() {
+            if let Ok(content) = factorio_save_state::level_dat::parse_level_dat_content(&level_dat) {
+                save_state.level_dat_content = Some(content);
+            }
+        }
+
+        // Honest structural reports. Each parser gets a fresh cursor at
+        // byte 0 of the full stream; the sections beyond the mod table are
+        // not decoded in this crate, so each of these honestly reports an
+        // empty vector rather than fabricated entries.
+        if !level_dat.is_empty() {
+            let mut surface_cursor = 0usize;
+            if let Ok(s) = factorio_save_state::surface::parse_surfaces(&level_dat, &mut surface_cursor) {
+                save_state.surfaces = s;
+            }
+
+            let mut force_cursor = 0usize;
+            if let Ok(f) = factorio_save_state::force::parse_forces(&level_dat, &mut force_cursor) {
+                save_state.forces = f;
+            }
+
+            let mut electric_cursor = 0usize;
+            if let Ok(n) = factorio_save_state::parse_electric_networks(&level_dat, &mut electric_cursor) {
+                save_state.electric_networks = n;
+            }
+
+            let mut logistic_cursor = 0usize;
+            if let Ok(n) = factorio_save_state::parse_logistic_networks(&level_dat, &mut logistic_cursor) {
+                save_state.logistic_networks = n;
+            }
+
+            if let Ok(stats) = factorio_save_state::parse_flow_statistics(&level_dat) {
+                save_state.flow_statistics = Some(stats);
+            }
+        }
 
         Ok(save_state)
     }
@@ -61,14 +134,29 @@ impl FactorioParser {
         Ok(parse_save_file_header(&bytes)?)
     }
 
-    /// Inflates the first N chunk members of the level stream from a save,                                                                                                                              
-    /// returning the concatenated logical bytes plus the chunk count.                                                                                                                                       
-    ///                                                                                                                                                                                                        
-    /// Chunks are ordered numerically by the `level.datN` extension digits.                                                                                                                                   
-    pub fn inflate_level_chunks<P: AsRef<std::path::Path>>(                                                                                                                                                   
-        path: P,                                                                                                                                                                                             
-        max_chunks: Option<usize>,                                                                                                                                                                           
-    ) -> io::Result<(Vec<u8>, usize)> {                                                                                                                                                                    
+    /// Decodes the save's version string from the raw level-init.dat
+    /// (the real version record) with the level.dat stream frame as fallback.
+    fn decode_version(level_init_data: &[u8], level_dat: &[u8]) -> Option<String> {
+        if let Ok(li) = factorio_metadata::LevelInit::parse(level_init_data) {
+            return Some(format!("{}.{}.{}", li.version_word, li.second_word, li.marker));
+        }
+        if let Ok(h) = parse_save_file_header(level_dat) {
+            return Some(format!("{}.{}.{}", h.major, h.minor, h.build));
+        }
+        None
+    }
+
+    /// Inflates the first N chunk members of the level stream from a save,
+    /// returning the concatenated logical bytes plus the chunk count.
+    ///
+    /// Chunks are ordered numerically by the `level.datN` extension digits.
+    /// `None` reads the whole stream. Kept as a helper for tests and callers
+    /// that deliberately want a prefix; [`FactorioParser::parse`] always
+    /// reads the full stream.
+    pub fn inflate_level_chunks<P: AsRef<std::path::Path>>(
+        path: P,
+        max_chunks: Option<usize>,
+    ) -> io::Result<(Vec<u8>, usize)> {
         let mut archive =
             FactorioArchive::open(path).map_err(|e| io::Error::other(e.to_string()))?;
         let files = archive.get_level_dat_files();
@@ -86,10 +174,10 @@ impl FactorioParser {
         Ok((out, count))
     }
 
-    /// Inflates the first N chunk members of the level stream from an archive,                                                                                                                               
-    /// returning the concatenated logical bytes plus the chunk count.                                                                                                                                         
-    ///                                                                                                                                                                                                        
-    /// Chunks are ordered numerically by the `level.datN` extension digits.                                                                                                                                   
+    /// Inflates the first N chunk members of the level stream from an archive,
+    /// returning the concatenated logical bytes plus the chunk count.
+    ///
+    /// Chunks are ordered numerically by the `level.datN` extension digits.
     pub fn inflate_level_chunks_from_archive(archive: &mut FactorioArchive, max_chunks: Option<usize>) -> io::Result<(Vec<u8>, usize)> {
         let files = archive.get_level_dat_files();
         let limit = max_chunks.unwrap_or(usize::MAX);
@@ -107,7 +195,7 @@ impl FactorioParser {
     }
 
     /// Reads the declared total decompressed stream size from
-    /// `level.datmetadata` (u32@0; fits 29 bits in the fixture).
+    /// `level.datmetadata`.
     pub fn read_level_stream_size<P: AsRef<std::path::Path>>(
         path: P,
     ) -> io::Result<u32> {
@@ -129,133 +217,17 @@ impl FactorioParser {
         let file = std::fs::File::open(path)?;
         let mut archive = zip::ZipArchive::new(file)?;
         let metadata = SaveMetadata::from_archive(&mut archive)?;
-        
-        // Parse level-init.dat if available
-        if let Some(ref level_init_bytes) = metadata.level_init {
-            match factorio_metadata::LevelInit::parse(level_init_bytes) {
-                Ok(_parsed_level_init) => {
-                    // Successfully parsed level-init.dat - in a real implementation,
-                    // we would store this structured data for later use
-                }
-                Err(e) => {
-                    eprintln!("Error parsing level-init.dat: {}", e);
-                }
-            }
+
+        if let Some(ref bytes) = metadata.level_init {
+            // Structured level-init.dat parse is best-effort; failure does
+            // not invalidate the metadata bundle.
+            let _ = factorio_metadata::LevelInit::parse(bytes);
         }
-        
+
         Ok(metadata)
     }
-    
-    /// Parse the content from level.dat to extract rich metrics    
-    fn parse_level_content(
-        archive: &mut FactorioArchive,
-        save_state: &mut FactorioSaveState
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        // Parse level-init data to extract map seed and tick info from the binary structure
-        let level_init_data = archive.get_level_init_dat()?;
-        if !level_init_data.is_empty() {
-            // Parse the level-init.dat header for basic metadata
-            match factorio_metadata::LevelInit::parse(&level_init_data) {
-                Ok(level_init) => {
-                    // Extract version information from the header
-                    save_state.version = Some(format!("{}.{}.{}", level_init.version_word, level_init.second_word, level_init.marker));
-                }
-                Err(e) => {
-                    eprintln!("Error parsing level-init.dat: {}", e);
-                }
-            }
-        }
-        
-        // Parse level.dat0 content to extract mod tables and prototype ID mappings
-        let level_dat_bytes = Self::inflate_level_chunks_from_archive(archive, Some(1))?.0;
-        if !level_dat_bytes.is_empty() {
-            match factorio_save_state::level_dat::parse_level_dat_content(&level_dat_bytes) {
-                Ok(content) => {
-                    save_state.level_dat_content = Some(content);
-                }
-                Err(e) => {
-                    eprintln!("Error parsing level.dat0: {}", e);
-                }
-            }
-        }
-        
-        // Parse surfaces and forces from level.dat content. Each parser gets
-        // a fresh cursor at byte 0 of the chunk — they read independent
-        // sections of the stream, not a shared cursor.
-        let level_dat_bytes = Self::inflate_level_chunks_from_archive(archive, Some(1))?.0;
-        if !level_dat_bytes.is_empty() {
-            let mut surface_offset = 0usize;
-            // Parse surfaces
-            match factorio_save_state::surface::parse_surfaces(&level_dat_bytes, &mut surface_offset) {
-                Ok(surfaces) => {
-                    save_state.surfaces = surfaces;
-                }
-                Err(e) => {
-                    eprintln!("Error parsing surfaces: {}", e);
-                }
-            }
-
-            let mut force_offset = 0usize;
-            // Parse forces
-            match factorio_save_state::force::parse_forces(&level_dat_bytes, &mut force_offset) {
-                Ok(forces) => {
-                    save_state.forces = forces;
-                }
-                Err(e) => {
-                    eprintln!("Error parsing forces: {}", e);
-                }
-            }
-        }
-        
-        // Parse ElectricNetworks and LogisticNetworks from level.dat content
-        let level_dat_bytes = Self::inflate_level_chunks_from_archive(archive, Some(1))?.0;
-        if !level_dat_bytes.is_empty() {
-            // Parse network data, starting a fresh cursor at the same frame
-            // boundary both parsers expect (byte 0 of the first chunk).
-            let mut electric_offset = 0usize;
-            match factorio_save_state::parse_electric_networks(&level_dat_bytes, &mut electric_offset) {
-                Ok(networks) => {
-                    save_state.electric_networks = networks;
-                }
-                Err(e) => {
-                    eprintln!("Error parsing electric networks: {}", e);
-                }
-            }
-
-            let mut logistic_offset = 0usize;
-            match factorio_save_state::parse_logistic_networks(&level_dat_bytes, &mut logistic_offset) {
-                Ok(networks) => {
-                    save_state.logistic_networks = networks;
-                }
-                Err(e) => {
-                    eprintln!("Error parsing logistic networks: {}", e);
-                }
-            }
-        }
-        
-        // Parse FlowStatistics from level.dat content
-        let level_dat_bytes = Self::inflate_level_chunks_from_archive(archive, Some(1))?.0;
-        if !level_dat_bytes.is_empty() {
-            // Try to parse actual FlowStatistics data from the binary stream
-            match factorio_save_state::parse_flow_statistics(&level_dat_bytes) {
-                Ok(flow_stats) => {
-                    save_state.flow_statistics = Some(flow_stats);
-                }
-                Err(e) => {
-                    eprintln!("Error parsing flow statistics: {}", e);
-                    // In case of error, we still continue with an empty flow stats
-                    // rather than failing the entire parse
-                    save_state.flow_statistics = Some(factorio_save_state::FlowStatistics {
-                        production: vec![],
-                        consumption: vec![],
-                    });
-                }
-            }
-        }
-        
-        Ok(())
-    }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,38 +309,33 @@ mod tests {
         assert_eq!(desc.order.as_deref(), Some("a"));
         let info = meta.info_json.as_ref().unwrap();
         assert!(info.is_null);
-        // Note: The tests are checking raw bytes here, but we need to parse them properly
-        // This test is currently broken because the metadata parsing expects structured data
-        // but the test code is accessing raw Vec<u8> fields
-        
-        // In a real implementation, this would be fixed by actually parsing the level-init.dat
-
         assert!(meta.level_init.is_some());
         assert_eq!(meta.level_dat_files().len(), 393);
     }
 
-    #[test]                                                                                                               
+    #[test]
     fn test_level_dat_content_integration() {
         if !fixture_present() {
             eprintln!("fixture missing; skipping");
             return;
         }
-        
-        // Test that level.dat content can be parsed
-        // The mod table is decoded honestly from the first chunk: the fixture
-        // carries 17 mods, starting with "base".
-        let (bytes, _count) = FactorioParser::inflate_level_chunks(fixture(), Some(1)).unwrap();
+
+        // The mod table is decoded honestly from the full stream: the
+        // fixture carries 17 mods, the first of which is the base mod.
+        let (bytes, _count) = FactorioParser::inflate_level_chunks(fixture(), None).unwrap();
         let mut offset = 0usize;
         let mods = factorio_save_state::level_dat::parse_header_and_mods(&bytes, &mut offset).unwrap();
         assert!(!mods.is_empty());
         assert_eq!(mods[0], "base");
-        assert!(mods.len() >= 17);
+        assert_eq!(mods.len(), 17);
 
-        // The full level.dat content parse honestly fails on the settings
-        // section, which is not yet decoded; level_dat_content is left unset
-        // rather than fabricated.
+        // The full content parse yields the mods and honestly reports the
+        // prototype tables as not decoded yet.
         let st = FactorioParser::parse(fixture()).unwrap();
-        assert!(st.level_dat_content.is_none());
+        let content = st.level_dat_content.as_ref().unwrap();
+        assert_eq!(content.mods.len(), 17);
+        assert_eq!(content.mods[0], "base");
+        assert!(content.prototype_mappings.is_none());
     }
 
     #[test]
@@ -377,10 +344,10 @@ mod tests {
             eprintln!("fixture missing; skipping");
             return;
         }
-        
-        // The first-chunk buffer carries the header, mod table, settings and
-        // prototype tables — not surface or force records — so both parsers
-        // honestly report empty vectors.
+
+        // Surface and force records live deep inside the stream and are not
+        // decoded in this crate; both parsers honestly report an empty
+        // vector.
         let st = FactorioParser::parse(fixture()).unwrap();
 
         assert!(st.surfaces.is_empty());
@@ -393,14 +360,12 @@ mod tests {
             eprintln!("fixture missing; skipping");
             return;
         }
-        
-        // The first-chunk buffer carries the header, mod table, settings and
-        // prototype tables — not flow statistics — so the honest result is
-        // empty statistics.
+
+        // Flow statistics records live deep inside the stream and are not
+        // decoded in this crate; the honest result is empty statistics.
         let st = FactorioParser::parse(fixture()).unwrap();
 
         assert!(st.flow_statistics.is_some());
-
         let stats = st.flow_statistics.unwrap();
         assert!(stats.production.is_empty());
         assert!(stats.consumption.is_empty());
@@ -413,12 +378,31 @@ mod tests {
             return;
         }
 
-        // The first-chunk buffer handed to the network parsers carries the
-        // header, mod table, settings and prototype tables — not network
-        // records — so both parsers honestly report an empty result.
+        // Network records live deep inside the stream and are not decoded in
+        // this crate; both parsers honestly report an empty result.
         let st = FactorioParser::parse(fixture()).unwrap();
 
         assert!(st.electric_networks.is_empty());
         assert!(st.logistic_networks.is_empty());
+    }
+
+    #[test]
+    fn test_parse_reads_full_stream() {
+        if !fixture_present() {
+            eprintln!("fixture missing; skipping");
+            return;
+        }
+
+        // The parse must read the whole inflated stream: every one of the
+        // fixture's 393 chunk members must be inflated (~392 MiB + tail).
+        let st = FactorioParser::parse(fixture()).unwrap();
+        let size = st.level_stream_size.unwrap() as usize;
+        assert!(size > 390 * (1 << 20), "expected the full stream, got only {} bytes", size);
+        let chunks = st.level_stream_chunks.unwrap() as usize;
+        assert_eq!(chunks, 393);
+        // The last chunk is a partial tail (< 1 MiB).
+        let full_chunks = 392 * (1 << 20);
+        assert!(size > full_chunks);
+        assert!(size - full_chunks < (1 << 20));
     }
 }

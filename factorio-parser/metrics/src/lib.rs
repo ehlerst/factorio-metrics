@@ -132,6 +132,12 @@ pub struct FactorioMetricsCollector {
     total_logistic_requests: IntGauge,
     /// Total logistic supplies across all networks.
     total_logistic_supplies: IntGauge,
+    /// Number of mods in the decoded mod table.
+    mods_total: IntGauge,
+    /// Total inflated level stream size in bytes.
+    level_stream_size_bytes: IntGauge,
+    /// Number of level.datN chunk members in the stream.
+    level_stream_chunks: IntGauge,
 }
 
 impl FactorioMetricsCollector {
@@ -180,7 +186,13 @@ impl FactorioMetricsCollector {
         registry.register(Box::new(total_power_production.clone())).expect("register power production gauge");
         registry.register(Box::new(logistic_network_count.clone())).expect("register logistic network count gauge");
         registry.register(Box::new(total_logistic_requests.clone())).expect("register logistic requests gauge");
+        let mods_total = IntGauge::new("factorio_mods_total", "Number of mods in the decoded mod table").expect("valid mods total gauge");
+        let level_stream_size_bytes = IntGauge::new("factorio_level_stream_size_bytes", "Total inflated level stream size in bytes").expect("valid stream size gauge");
+        let level_stream_chunks = IntGauge::new("factorio_level_stream_chunks", "Number of level.datN chunk members in the stream").expect("valid stream chunks gauge");
         registry.register(Box::new(total_logistic_supplies.clone())).expect("register logistic supplies gauge");
+        registry.register(Box::new(mods_total.clone())).expect("register mods total gauge");
+        registry.register(Box::new(level_stream_size_bytes.clone())).expect("register stream size gauge");
+        registry.register(Box::new(level_stream_chunks.clone())).expect("register stream chunks gauge");
 
         Self {
             registry,
@@ -205,6 +217,9 @@ impl FactorioMetricsCollector {
             logistic_network_count,
             total_logistic_requests,
             total_logistic_supplies,
+            mods_total,
+            level_stream_size_bytes,
+            level_stream_chunks,
         }
     }
 
@@ -277,6 +292,18 @@ impl FactorioMetricsCollector {
         let supplies: u64 = save_state.logistic_networks.iter().map(|n| n.supply_count).sum();
         self.total_logistic_requests.set(requests as i64);
         self.total_logistic_supplies.set(supplies as i64);
+
+        // Real parsed metadata: the mod table decoded from the stream and
+        // the stream's own byte/chunk counts.
+        if let Some(ref content) = save_state.level_dat_content {
+            self.mods_total.set(content.mods.len() as i64);
+        }
+        if let Some(size) = save_state.level_stream_size {
+            self.level_stream_size_bytes.set(size as i64);
+        }
+        if let Some(chunks) = save_state.level_stream_chunks {
+            self.level_stream_chunks.set(chunks as i64);
+        }
 
         let families = self.registry.gather();
         let encoder = TextEncoder::new();
@@ -370,6 +397,11 @@ mod tests {
         assert!(text.contains("factorio_logistic_network_count"), "logistic network count missing: {text}");
         assert!(text.contains("factorio_total_logistic_requests"), "logistic requests missing: {text}");
         assert!(text.contains("factorio_total_logistic_supplies"), "logistic supplies missing: {text}");
+
+        // Real parsed metadata rendered from the full-stream parse.
+        assert!(text.contains("factorio_mods_total 17"), "mods gauge missing: {text}");
+        assert!(text.contains("factorio_level_stream_chunks 393"), "stream chunks gauge missing: {text}");
+        assert!(text.contains("factorio_level_stream_size_bytes"), "stream size gauge missing: {text}");
     }
 
     #[test]

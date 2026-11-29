@@ -38,6 +38,10 @@ pub struct FactorioSaveState {
     pub map_width: Option<u32>,
     /// Map height
     pub map_height: Option<u32>,
+    /// Total inflated level.dat stream size in bytes (real, from the bytes)
+    pub level_stream_size: Option<u64>,
+    /// Number of level.datN chunk members in the stream
+    pub level_stream_chunks: Option<u32>,
 }
 
 /// Flow statistics for production/consumption tracking
@@ -123,19 +127,23 @@ impl FactorioSaveState {
             logistic_networks: Vec::new(),
             map_width: None,
             map_height: None,
+            level_stream_size: None,
+            level_stream_chunks: None,
         }
     }
 }
 
-/// Parse flow statistics from level.dat binary data.
+/// Parse flow statistics from a level stream.
 ///
-/// The first-chunk buffer handed by the caller carries the header, mod table,
-/// settings and prototype tables — not the FlowStatistics records that live
-/// deeper in the stream — so no production/consumption record can be decoded
-/// honestly from it. The function validates the 8-byte frame and honestly
-/// returns empty statistics instead of inventing entries.
+/// The production/consumption statistics (FlowStatistics records) live deep
+/// inside the stream — after the header, mod table, settings, prototype
+/// tables, surfaces and entities, none of which are decoded in this crate —
+/// so no production/consumption record can be decoded honestly from the
+/// bytes handed to this parser. The function validates the stream's 10-byte
+/// frame (major version must be non-zero) and honestly returns empty
+/// statistics instead of inventing entries.
 pub fn parse_flow_statistics(data: &[u8]) -> Result<FlowStatistics, Box<dyn std::error::Error>> {
-    if data.len() < 8 {
+    if data.len() < 10 {
         return Err("truncated flow statistics data".into());
     }
     let major = u16::from_le_bytes([data[0], data[1]]);
@@ -166,6 +174,8 @@ mod tests {
         assert!(state.logistic_networks.is_empty());
         assert!(state.map_width.is_none());
         assert!(state.map_height.is_none());
+        assert!(state.level_stream_size.is_none());
+        assert!(state.level_stream_chunks.is_none());
     }
 
     #[test]
@@ -195,7 +205,7 @@ mod tests {
 
     #[test]
     fn test_flow_statistics_truncation() {
-        // Test that truncating the data returns an error
+        // The 10-byte frame is required; 8 bytes must fail.
         let short_data = &[0u8; 8];
         let result = parse_flow_statistics(short_data);
         assert!(result.is_err());
@@ -211,7 +221,7 @@ mod tests {
     fn test_flow_statistics_mutation() {
         // Test that mutating the frame version byte changes the parsed output
         // or returns an error.
-        let original_data = [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+        let original_data = [0x02, 0x00, 0x01, 0x00, 0x18, 0x00, 0x01, 0x00, 0x00, 0x00];
         let mut mutated_data = original_data.to_vec();
         mutated_data[0] = 0x00;
 
