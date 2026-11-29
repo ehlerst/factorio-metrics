@@ -329,13 +329,20 @@ mod tests {
         assert_eq!(mods[0], "base");
         assert_eq!(mods.len(), 17);
 
-        // The full content parse yields the mods and honestly reports the
-        // prototype tables as not decoded yet.
+        // The full content parse yields the mods and the startup settings
+        // and honestly reports the prototype tables as not decoded yet.
         let st = FactorioParser::parse(fixture()).unwrap();
         let content = st.level_dat_content.as_ref().unwrap();
         assert_eq!(content.mods.len(), 17);
         assert_eq!(content.mods[0], "base");
         assert!(content.prototype_mappings.is_none());
+
+        // The startup settings table is now decoded honestly: 56 entries
+        // landing the cursor on the first byte of the PrototypeList tables.
+        let settings = content.settings.as_ref().expect("settings should be decoded");
+        assert_eq!(settings.entries.len(), 56);
+        assert_eq!(settings.offset_after, 3811);
+        assert!(settings.entries[0].key.starts_with("heroturrets-"));
     }
 
     #[test]

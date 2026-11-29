@@ -6,7 +6,7 @@ pub mod surface;
 pub mod force;
 pub mod network;
 pub use level_init::{parse_save_file_header, HeaderError, SaveFileHeader};
-pub use level_dat::{LevelDatContent, LevelDatError};
+pub use level_dat::{LevelDatContent, LevelDatError, PropertyValue, SettingsEntry, StartupSettings};
 pub use surface::{Surface, SurfaceError};
 pub use force::{Force, ForceError};
 pub use network::{parse_electric_networks, parse_logistic_networks};
