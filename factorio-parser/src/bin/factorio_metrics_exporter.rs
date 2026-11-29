@@ -3,6 +3,8 @@
 use clap::Parser; 
 use factorio_parser::FactorioParser;
 use std::process;
+use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Parser, Debug)]
 #[command(name = "factorio-metrics-exporter")]
@@ -25,6 +27,43 @@ struct Args {
     interval: u64,
 }
 
+/// Track file changes to avoid unnecessary re-parsing
+#[derive(Debug, Clone)]
+struct FileTracker {
+    path: String,
+    last_modified: Option<u64>,
+    last_size: Option<u64>,
+}
+
+impl FileTracker {
+    fn new(path: &str) -> Self {
+        FileTracker {
+            path: path.to_string(),
+            last_modified: None,
+            last_size: None,
+        }
+    }
+    
+    /// Check if file has changed since last check
+    fn has_changed(&mut self) -> Result<bool, Box<dyn std::error::Error>> {
+        let metadata = std::fs::metadata(&self.path)?;
+        let modified = metadata.modified()?.duration_since(UNIX_EPOCH)?.as_secs();
+        let size = metadata.len();
+        
+        let changed = match (self.last_modified, self.last_size) {
+            (Some(last_mod), Some(last_size)) => {
+                last_mod != modified || last_size != size
+            }
+            _ => true,
+        };
+        
+        self.last_modified = Some(modified);
+        self.last_size = Some(size);
+        
+        Ok(changed)
+    }
+}
+
 fn main() {
     let args = Args::parse();
     
@@ -36,6 +75,9 @@ fn main() {
         println!("OTLP endpoint: {}", endpoint);
     }
     println!("Interval: {} seconds", args.interval);
+    
+    // Create file tracker to monitor save file changes
+    let mut file_tracker = FileTracker::new(&args.save_path);
     
     // Parse once to verify functionality
     match FactorioParser::parse(&args.save_path) {
