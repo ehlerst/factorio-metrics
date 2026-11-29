@@ -7,6 +7,10 @@ edition = "2021"
 name = "test_parser"
 path = "../src/bin/test_parser.rs"
 
+[[bin]]
+name = "factorio-metrics-exporter"
+path = "../src/bin/factorio_metrics_exporter.rs"
+
 [dependencies]
 factorio-archive = { path = "../archive" }
 factorio-stream = { path = "../stream" }
@@ -14,3 +18,4 @@ factorio-varint = { path = "../varint" }
 factorio-save-state = { path = "../save_state" }
 factorio-metadata = { path = "../metadata" }
 zip = "0.6"
+clap = { version = "4.5", features = ["derive"] }

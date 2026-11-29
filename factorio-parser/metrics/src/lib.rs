@@ -11,7 +11,7 @@
 //! to [`FactorioMetricsCollector::export_metrics`] increments the
 //! `factorio_saves_parsed_total` counter exactly once.
 
-use factorio_save_state::FactorioSaveState;
+use factorio_save_state::FactorioSaveState; 
 use prometheus::{Encoder, Gauge, IntCounter, IntGauge, Registry, TextEncoder};
 
 /// Bytes consumed by the level prologue frame: u16 major, u16 minor,
@@ -312,6 +312,8 @@ impl FactorioMetricsCollector {
         Ok(String::from_utf8(buffer)?)
     }
 }
+
+
 
 impl Default for FactorioMetricsCollector {
     fn default() -> Self {

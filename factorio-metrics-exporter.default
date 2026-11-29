@@ -1,0 +1,14 @@
+# Factorio Metrics Exporter options
+# Uncomment and modify to override defaults
+
+# Save path (can be a glob pattern for multiple saves)
+FACTORIO_METRICS_EXPORTER_OPTS="-save-path /opt/factorio/saves/_autosave1.zip"
+
+# Prometheus port
+#FACTORIO_METRICS_EXPORTER_OPTS="$FACTORIO_METRICS_EXPORTER_OPTS -prom-port 9105"
+
+# OTLP endpoint (optional)
+#FACTORIO_METRICS_EXPORTER_OPTS="$FACTORIO_METRICS_EXPORTER_OPTS -otlp-endpoint http://localhost:4318/v1/metrics"
+
+# Polling interval in seconds
+#FACTORIO_METRICS_EXPORTER_OPTS="$FACTORIO_METRICS_EXPORTER_OPTS -interval 15"

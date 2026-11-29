@@ -1,0 +1,16 @@
+[Unit]
+Description=Factorio Metrics Exporter
+After=network.target
+
+[Service]
+Type=simple
+Restart=always
+RestartSec=10
+User=factorio
+Group=factorio
+EnvironmentFile=-/etc/default/factorio-metrics-exporter
+ExecStart=/usr/local/bin/factorio-metrics-exporter $FACTORIO_METRICS_EXPORTER_OPTS
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
