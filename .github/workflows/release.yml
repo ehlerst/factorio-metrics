@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Setup Rust
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+        
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libssl-dev libclang-dev
+        
+    - name: Build binaries and packages
+      run: |
+        cd factorio-parser
+        cargo build --release --target x86_64-unknown-linux-gnu
+        cargo build --release --target aarch64-unknown-linux-gnu
+        
+        # Create tar.gz archives for both architectures
+        mkdir -p release/x86_64 release/aarch64
+        
+        # Copy binaries
+        cp target/x86_64-unknown-linux-gnu/release/factorio-metrics-exporter release/x86_64/
+        cp target/aarch64-unknown-linux-gnu/release/factorio-metrics-exporter release/aarch64/
+        
+        # Create tar.gz archives
+        cd release
+        tar -czf factorio-metrics-exporter-x86_64-linux.tar.gz x86_64/
+        tar -czf factorio-metrics-exporter-aarch64-linux.tar.gz aarch64/
+        
+        # Build .deb packages for both architectures
+        cd ..
+        ./packaging/build-deb.sh x86_64-unknown-linux-gnu
+        ./packaging/build-deb.sh aarch64-unknown-linux-gnu
+        
+    - name: Create Release
+      id: create_release
+      uses: softprops/action-gh-release@v2
+      with:
+        files: |
+          factorio-parser/release/factorio-metrics-exporter-x86_64-linux.tar.gz
+          factorio-parser/release/factorio-metrics-exporter-aarch64-linux.tar.gz
+          factorio-parser/release/factorio-metrics-exporter_x86_64.deb
+          factorio-parser/release/factorio-metrics-exporter_aarch64.deb
+        generate_release_notes: true
