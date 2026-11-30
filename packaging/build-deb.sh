@@ -1,58 +1,68 @@
 #!/bin/bash
-# Build .deb package for factorio-metrics-exporter
 
 set -e
 
-# Configuration
-PACKAGE_NAME="factorio-metrics-exporter"
-VERSION="0.1.0"
-ARCHITECTURE="amd64"
-BUILD_DIR="/tmp/${PACKAGE_NAME}-${VERSION}"
-DEB_DIR="${BUILD_DIR}/DEBIAN"
-CONTROL_FILE="${DEB_DIR}/control"
-CONFFILES_FILE="${DEB_DIR}/conffiles"
+TARGET=$1
+ARCH=$(echo $TARGET | cut -d'-' -f1)
 
-# Create directory structure
-mkdir -p "${BUILD_DIR}/usr/local/bin"
-mkdir -p "${BUILD_DIR}/lib/systemd/system"
-mkdir -p "${BUILD_DIR}/etc/default"
-mkdir -p "${DEB_DIR}"
+# Create the deb package structure
+mkdir -p deb/DEBIAN
+mkdir -p deb/usr/bin
+mkdir -p deb/usr/share/doc/factorio-metrics-exporter
+mkdir -p deb/etc/systemd/system
 
-# Build the release binary
-cd /home/tim/git/factorio-metrics
-cargo build --release --bin factorio-metrics-exporter
-
-# Copy the binary
-cp target/release/factorio-metrics-exporter "${BUILD_DIR}/usr/local/bin/"
-
-# Copy systemd service file
-cp factorio-metrics-exporter.service "${BUILD_DIR}/lib/systemd/system/"
-chmod 644 "${BUILD_DIR}/lib/systemd/system/factorio-metrics-exporter.service"
-
-# Copy default configuration file
-cp factorio-metrics-exporter.default "${BUILD_DIR}/etc/default/"
-chmod 644 "${BUILD_DIR}/etc/default/factorio-metrics-exporter.default"
+# Copy binary
+cp "target/$TARGET/release/factorio-metrics-exporter" deb/usr/bin/
 
 # Create control file
-cat > "${CONTROL_FILE}" << EOF
-Package: ${PACKAGE_NAME}
-Version: ${VERSION}
+cat > deb/DEBIAN/control << EOF
+Package: factorio-metrics-exporter
+Version: 0.1.0
 Section: utils
 Priority: optional
-Architecture: ${ARCHITECTURE}
-Depends: libc6 (>= 2.35)
+Architecture: $ARCH
+Depends: libc6 (>= 2.27)
 Maintainer: Factorio Metrics Team
-Description: Factorio Metrics Exporter
- Exports metrics from Factorio save files to Prometheus and/or OTLP.
+Description: Factorio metrics exporter for extracting factory/game metrics from save files
 EOF
 
-# Create conffiles list
-echo "/etc/default/factorio-metrics-exporter" > "${CONFFILES_FILE}"
+# Create copyright file
+cat > deb/usr/share/doc/factorio-metrics-exporter/copyright << EOF
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: factorio-metrics-exporter
+Source: https://github.com/your-team/factorio-metrics
 
-# Build the .deb package
-dpkg-deb --build "${BUILD_DIR}" "${PACKAGE_NAME}_${VERSION}_${ARCHITECTURE}.deb"
+Files: *
+Copyright: 2026 Factorio Metrics Team
+License: MIT
+EOF
+
+# Create systemd service file
+cat > deb/etc/systemd/system/factorio-metrics-exporter.service << EOF
+[Unit]
+Description=Factorio Metrics Exporter
+After=network.target
+
+[Service]
+Type=simple
+User=factorio-metrics
+Group=factorio-metrics
+ExecStart=/usr/bin/factorio-metrics-exporter
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# Copy existing scripts
+cp packaging/scripts/postinst deb/DEBIAN/postinst
+cp packaging/scripts/preremove deb/DEBIAN/preremove
+
+chmod +x deb/DEBIAN/postinst
+chmod +x deb/DEBIAN/preremove
+
+# Build the package
+dpkg-deb --build deb "factorio-metrics-exporter_${ARCH}.deb"
 
 # Clean up
-rm -rf "${BUILD_DIR}"
-
-echo "Created ${PACKAGE_NAME}_${VERSION}_${ARCHITECTURE}.deb"
+rm -rf deb
