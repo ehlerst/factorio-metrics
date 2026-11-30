@@ -28,6 +28,13 @@
 //!   a SpaceOptimized-length-prefixed group name, a fixed-width entry count
 //!   and `(name, id)` pairs — and the section lands exactly on offset 161651
 //!   in the fixture (the first byte of the applied-migrations list).
+//! * **Decoded (real):** the applied-migrations list that follows the
+//!   prototype tables (offset 161651 in the fixture). It is a
+//!   SpaceOptimized u32 count followed by that many
+//!   `(mod-name, file-name)` string pairs; every string is
+//!   SpaceOptimized-length-prefixed. The list lands exactly on offset
+//!   162215 in both `fixtures/factorio-save.zip` and
+//!   `fixtures/_autosave1.zip`.
 //!
 //! No fixture literal strings appear in this file outside of test
 //! fixtures.
@@ -388,6 +395,34 @@ pub const PROTOTYPE_TABLE_LAYOUT: &[(&str, u8)] = &[
     ("CustomEventPrototype", 2),
 ];
 
+/// One applied-migration record: the mod that owns the migration and the
+/// migration file name.
+///
+/// Wire layout (verified on `fixtures/factorio-save.zip` and
+/// `fixtures/_autosave1.zip` at offset 161651): two consecutive
+/// SpaceOptimized u32 length-prefixed strings — the mod name, then the
+/// migration file name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedMigration {
+    /// The mod name owning the migration.
+    pub mod_name: String,
+    /// The migration file name.
+    pub file_name: String,
+}
+
+/// The applied-migrations list that follows the 42 `PrototypeList<T>`
+/// ID-mapping tables.
+#[derive(Debug, Clone)]
+pub struct AppliedMigrations {
+    /// The decoded `(mod-name, file-name)` migration pairs, in stream
+    /// order.
+    pub entries: Vec<AppliedMigration>,
+    /// The stream offset immediately after the list — the exact byte where
+    /// the next `Map::save` section begins (162215 in the fixture). `0`
+    /// when the list was not decoded.
+    pub offset_after: usize,
+}
+
 /// Result of parsing the level.dat stream's lead section.
 #[derive(Debug, Clone)]
 pub struct LevelDatContent {
@@ -410,6 +445,11 @@ pub struct LevelDatContent {
     /// `None` means the tables were not decoded; never a fabricated list of
     /// tables.
     pub prototype_tables: Option<PrototypeTables>,
+    /// The decoded applied-migrations list, if that section parsed cleanly.
+    ///
+    /// `None` means the list was not decoded; never a fabricated list of
+    /// migrations.
+    pub applied_migrations: Option<AppliedMigrations>,
 }
 
 /// Errors that can occur during level.dat parsing.
@@ -1338,14 +1378,61 @@ pub fn parse_prototype_tables(
     })
 }
 
+/// Parses the applied-migrations list that follows the 42 `PrototypeList<T>`
+/// ID-mapping tables.
+///
+/// Wire layout (verified on `fixtures/factorio-save.zip` and
+/// `fixtures/_autosave1.zip`, offset 161651 in both):
+///
+/// * `count`: SpaceOptimized u32
+/// * for each entry in `0..count`:
+///   * `mod_name`: SpaceOptimized u32 length-prefixed string
+///   * `file_name`: SpaceOptimized u32 length-prefixed string
+///
+/// Every field is read sequentially via the advancing cursor. On success
+/// the cursor lands exactly on the first byte of the section that follows
+/// the list (offset 162215 in the fixture — the start of a section whose
+/// wire format is not yet decoded; see bead `fm-6d7`).
+pub fn parse_applied_migrations(
+    data: &[u8],
+    offset: &mut usize,
+) -> Result<AppliedMigrations, LevelDatError> {
+    let count = read_space_optimized_u32(data, offset)? as usize;
+    // Each entry holds at least two length bytes (two length-prefixed
+    // strings), so a list of `count` entries can never fit in fewer than
+    // `count * 2` payload bytes. Rejecting early keeps a corrupt count
+    // from driving a huge allocation.
+    let remaining = data.len().saturating_sub(*offset);
+    if count.saturating_mul(2) > remaining {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "Applied-migrations list claims {} entries but only {} bytes remain",
+            count, remaining
+        )));
+    }
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mod_name = read_space_string(data, offset)?;
+        let file_name = read_space_string(data, offset)?;
+        entries.push(AppliedMigration {
+            mod_name,
+            file_name,
+        });
+    }
+    Ok(AppliedMigrations {
+        entries,
+        offset_after: *offset,
+    })
+}
+
 /// Parses the level.dat stream's lead section.
 ///
 /// Decodes the 10-byte frame, the scenario/base-mod strings and the mod
 /// table, then the startup settings table (the 56-entry PropertyTree
-/// Dictionary in the fixture), then the map-metadata section, and finally
-/// the 42 `PrototypeList<T>` ID-mapping tables. Each section is decoded
-/// structurally with the advancing cursor; a section that fails to parse
-/// degrades that field to `None` rather than fabricating data.
+/// Dictionary in the fixture), then the map-metadata section, then the 42
+/// `PrototypeList<T>` ID-mapping tables and finally the applied-migrations
+/// list. Each section is decoded structurally with the advancing cursor;
+/// a section that fails to parse degrades that field to `None` rather than
+/// fabricating data.
 pub fn parse_level_dat_content(data: &[u8]) -> Result<LevelDatContent, LevelDatError> {
     if data.is_empty() {
         return Err(LevelDatError::InvalidFormat("empty level stream".to_string()));
@@ -1372,11 +1459,19 @@ pub fn parse_level_dat_content(data: &[u8]) -> Result<LevelDatContent, LevelDatE
     } else {
         None
     };
+    // The applied-migrations list follows the prototype tables (offset
+    // 161651 in the fixture) and lands exactly on offset 162215.
+    let applied_migrations = if prototype_tables.is_some() {
+        parse_applied_migrations(data, &mut cursor).ok()
+    } else {
+        None
+    };
     Ok(LevelDatContent {
         mods,
         settings,
         map_metadata,
         prototype_tables,
+        applied_migrations,
     })
 }
 
@@ -1740,6 +1835,131 @@ mod tests {
                 // A structural rejection is also acceptable.
             }
         }
+    }
+
+    #[test]
+    fn test_applied_migrations_truncation() {
+        // An empty buffer is trivially rejected.
+        let data: &[u8] = &[];
+        let mut offset = 0;
+        assert!(parse_applied_migrations(data, &mut offset).is_err());
+
+        // The first 8 bytes of the real fixture list carry count = 18 but
+        // leave far fewer than the 36 bytes those 18 entries need; the
+        // parse must fail honestly instead of fabricating entries.
+        let data8 = &[0x12, 0x04, 0x62, 0x61, 0x73, 0x65, 0x0a, 0x31];
+        let mut offset8 = 0;
+        assert!(parse_applied_migrations(data8, &mut offset8).is_err());
+    }
+
+    #[test]
+    fn test_applied_migrations_factorio_save_lands_at_162215() {
+        let Some(data) = load_inflated_level_dat0() else {
+            eprintln!("fixture extraction missing; skipping");
+            return;
+        };
+
+        let mut offset = 0;
+        parse_header_and_mods(&data, &mut offset).unwrap();
+        parse_startup_settings(&data, &mut offset).unwrap();
+        parse_map_metadata(&data, &mut offset).unwrap();
+        parse_prototype_tables(&data, &mut offset).unwrap();
+        assert_eq!(offset, 161651);
+
+        let migs = parse_applied_migrations(&data, &mut offset).unwrap();
+        // Exact landing offset: the 18-entry list ends on 162215.
+        assert_eq!(migs.offset_after, 162215);
+        assert_eq!(offset, 162215);
+        assert_eq!(migs.entries.len(), 18);
+
+        // Real fixture migration pairs (no fabrication).
+        assert_eq!(migs.entries[0].mod_name, "base");
+        assert_eq!(migs.entries[0].file_name, "1.1.0.json");
+        assert_eq!(migs.entries[1].mod_name, "base");
+        assert_eq!(
+            migs.entries[1].file_name,
+            "1.2.0 stack inserter rename.json"
+        );
+        assert_eq!(migs.entries[7].mod_name, "space-age");
+        assert_eq!(migs.entries[7].file_name, "aquilo-tilesets.json");
+        assert_eq!(migs.entries[17].mod_name, "vanilla-loaders-hd");
+        assert_eq!(
+            migs.entries[17].file_name,
+            "vanilla-loaders-hd_2.3.0.json"
+        );
+
+        // The byte right after the list is the start of the not-yet
+        // decoded section that follows it.
+        assert_eq!(data[162215], 0xc3);
+    }
+
+    #[test]
+    fn test_applied_migrations_autosave1_lands_at_162215() {
+        let Some(data) = load_autosave1_level_dat0() else {
+            eprintln!("fixture missing; skipping");
+            return;
+        };
+
+        let mut offset = 0;
+        parse_header_and_mods(&data, &mut offset).unwrap();
+        parse_startup_settings(&data, &mut offset).unwrap();
+        parse_map_metadata(&data, &mut offset).unwrap();
+        parse_prototype_tables(&data, &mut offset).unwrap();
+        assert_eq!(offset, 161651);
+
+        // Same exact landing offset on the second fixture.
+        let migs = parse_applied_migrations(&data, &mut offset).unwrap();
+        assert_eq!(migs.offset_after, 162215);
+        assert_eq!(offset, 162215);
+        assert_eq!(migs.entries.len(), 18);
+        assert_eq!(migs.entries[0].mod_name, "base");
+        assert_eq!(migs.entries[0].file_name, "1.1.0.json");
+
+        // The byte right after the list differs between the two saves,
+        // proving the section that follows it carries per-save data.
+        assert_eq!(data[162215], 0xc0);
+    }
+
+    #[test]
+    fn test_applied_migrations_mutation_changes_output() {
+        let Some(data) = load_inflated_level_dat0() else {
+            eprintln!("fixture extraction missing; skipping");
+            return;
+        };
+
+        let mut offset = 161651;
+        let original = parse_applied_migrations(&data, &mut offset).unwrap();
+
+        // Flip a byte inside the first entry's file name ("1.1.0.json"
+        // starts at offset 161658). The parsed entries must change (or
+        // the parse must fail) — never stay identical.
+        let mut mutated = data.clone();
+        mutated[161658] ^= 0x01;
+        let mut offset2 = 161651;
+        match parse_applied_migrations(&mutated, &mut offset2) {
+            Ok(m2) => {
+                assert_ne!(m2.entries, original.entries);
+            }
+            Err(_) => {
+                // A structural rejection is also acceptable.
+            }
+        }
+    }
+
+    #[test]
+    fn test_level_dat_content_includes_applied_migrations() {
+        let Some(data) = load_inflated_level_dat0() else {
+            eprintln!("fixture extraction missing; skipping");
+            return;
+        };
+
+        let content = parse_level_dat_content(&data).unwrap();
+        let migs = content
+            .applied_migrations
+            .as_ref()
+            .expect("applied-migrations list must decode in the fixture");
+        assert_eq!(migs.entries.len(), 18);
+        assert_eq!(migs.offset_after, 162215);
     }
 
     /// Loads and inflates the `level.dat0` member of `fixtures/_autosave1.zip`.

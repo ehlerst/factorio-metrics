@@ -7,9 +7,10 @@ pub mod force;
 pub mod network; pub mod flow_statistics;
 pub use level_init::{parse_save_file_header, HeaderError, SaveFileHeader};
 pub use level_dat::{
-    parse_prototype_tables, AutoplaceControlEntry, GameFinishedInfo, LevelDatContent,
-    LevelDatError, LocalisedString, MapGenSettingsInfo, MapMetadata, MapPosition,
-    MapSettingsInfo, PROTOTYPE_TABLE_LAYOUT, PrototypeEntry, PrototypeGroup, PrototypeTable,
+    parse_applied_migrations, parse_prototype_tables, AppliedMigration, AppliedMigrations,
+    AutoplaceControlEntry, GameFinishedInfo, LevelDatContent, LevelDatError,
+    LocalisedString, MapGenSettingsInfo, MapMetadata, MapPosition, MapSettingsInfo,
+    PROTOTYPE_TABLE_LAYOUT, PrototypeEntry, PrototypeGroup, PrototypeTable,
     PrototypeTables, PropertyValue, PropertyExpressionName, RandomGeneratorState,
     SettingsEntry, StartupSettings,
 };
