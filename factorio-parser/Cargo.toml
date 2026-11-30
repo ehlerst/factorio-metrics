@@ -10,7 +10,6 @@ members = [
     "metadata"
 ]
 
-
 [profile.release]
 opt-level = 'z'
 lto = true

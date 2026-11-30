@@ -1,8 +1,10 @@
 //! Factorio Metrics Exporter - Exports metrics to Prometheus and/or OTLP
 
-use clap::Parser; 
+use clap::Parser;
 use factorio_parser::FactorioParser;
-use std::process;
+use std::thread;
+use std::time::Duration;
+use std::fs;
 
 #[derive(Parser, Debug)]
 #[command(name = "factorio-metrics-exporter")]
@@ -25,6 +27,42 @@ struct Args {
     interval: u64,
 }
 
+/// File tracker to monitor save file changes
+struct FileTracker {
+    path: String,
+    last_modified: std::time::SystemTime,
+    last_size: u64,
+}
+
+impl FileTracker {
+    fn new(path: &str) -> Self {
+        let mut tracker = FileTracker {
+            path: path.to_string(),
+            last_modified: std::time::SystemTime::UNIX_EPOCH,
+            last_size: 0,
+        };
+        tracker.update();
+        tracker
+    }
+
+    fn update(&mut self) {
+        if let Ok(metadata) = fs::metadata(&self.path) {
+            self.last_modified = metadata.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            self.last_size = metadata.len();
+        }
+    }
+
+    fn has_changed(&self) -> bool {
+        if let Ok(metadata) = fs::metadata(&self.path) {
+            let modified = metadata.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            let size = metadata.len();
+            modified != self.last_modified || size != self.last_size
+        } else {
+            false
+        }
+    }
+}
+
 fn main() {
     let args = Args::parse();
     
@@ -36,6 +74,9 @@ fn main() {
         println!("OTLP endpoint: {}", endpoint);
     }
     println!("Interval: {} seconds", args.interval);
+    
+    // Initialize the file tracker
+    let mut file_tracker = FileTracker::new(&args.save_path);
     
     // Parse once to verify functionality
     match FactorioParser::parse(&args.save_path) {
@@ -56,28 +97,34 @@ fn main() {
                 println!("Production entries: {}", stats.production.len());
                 println!("Consumption entries: {}", stats.consumption.len());
             }
-            
-            // In a real implementation this would export the metrics
-            // For now, we'll just print what we would do
-            println!("Would export Prometheus metrics on port {}", args.prom_port);
-            if let Some(endpoint) = &args.otlp_endpoint {
-                println!("Would send OTLP metrics to {}", endpoint);
-            }
         }
         Err(e) => {
             eprintln!("Error parsing save file: {}", e);
-            process::exit(1);
+            std::process::exit(1);
         }
     }
     
-    // In a full implementation, we would:
-    // 1. Set up Prometheus metrics server
-    // 2. Optionally set up OTLP exporter
-    // 3. Run the polling loop with specified interval
-    
+    // Main polling loop
     println!("Exporter is running. Press Ctrl+C to stop.");
-    
-    // For now, we'll just exit after one run as a demonstration
-    // In a real implementation this would run in a loop
-    std::process::exit(0);
+    loop {
+        // Check if file has changed
+        if file_tracker.has_changed() {
+            println!("Save file has changed, re-parsing...");
+            match FactorioParser::parse(&args.save_path) {
+                Ok(_save_state) => {
+                    // Print that we would export metrics
+                    println!("Metrics would be exported here (in real implementation)");
+                    
+                    // Update file tracker
+                    file_tracker.update();
+                }
+                Err(e) => {
+                    eprintln!("Error re-parsing save file: {}", e);
+                }
+            }
+        }
+        
+        // Wait for the specified interval
+        thread::sleep(Duration::from_secs(args.interval));
+    }
 }
