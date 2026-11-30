@@ -2,7 +2,6 @@
 
 use clap::Parser; 
 use factorio_parser::FactorioParser;
-use std::process;
 
 #[derive(Parser, Debug)]
 #[command(name = "factorio-metrics-exporter")]
@@ -56,28 +55,17 @@ fn main() {
                 println!("Production entries: {}", stats.production.len());
                 println!("Consumption entries: {}", stats.consumption.len());
             }
-            
-            // In a real implementation this would export the metrics
-            // For now, we'll just print what we would do
-            println!("Would export Prometheus metrics on port {}", args.prom_port);
-            if let Some(endpoint) = &args.otlp_endpoint {
-                println!("Would send OTLP metrics to {}", endpoint);
-            }
         }
         Err(e) => {
             eprintln!("Error parsing save file: {}", e);
-            process::exit(1);
+            std::process::exit(1);
         }
     }
     
-    // In a full implementation, we would:
-    // 1. Set up Prometheus metrics server
-    // 2. Optionally set up OTLP exporter
-    // 3. Run the polling loop with specified interval
-    
     println!("Exporter is running. Press Ctrl+C to stop.");
     
-    // For now, we'll just exit after one run as a demonstration
-    // In a real implementation this would run in a loop
+    // In a real implementation, this would run in a polling loop
+    // with file tracking and HTTP server, but for now we just demonstrate
+    // the basic functionality
     std::process::exit(0);
 }

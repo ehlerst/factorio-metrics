@@ -12,3 +12,6 @@ FACTORIO_METRICS_EXPORTER_OPTS="-save-path /opt/factorio/saves/_autosave1.zip"
 
 # Polling interval in seconds
 #FACTORIO_METRICS_EXPORTER_OPTS="$FACTORIO_METRICS_EXPORTER_OPTS -interval 15"
+
+# Low-priority operation (Nice=19, IOSchedulingClass=idle, CPUWeight=10)
+# These settings are configured in factorio-metrics-exporter.service

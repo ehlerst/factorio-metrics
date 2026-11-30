@@ -11,6 +11,9 @@ Group=factorio
 EnvironmentFile=-/etc/default/factorio-metrics-exporter
 ExecStart=/usr/local/bin/factorio-metrics-exporter $FACTORIO_METRICS_EXPORTER_OPTS
 TimeoutStopSec=30
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=10
 
 [Install]
 WantedBy=multi-user.target
