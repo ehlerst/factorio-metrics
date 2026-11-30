@@ -6,7 +6,11 @@ pub mod surface;
 pub mod force;
 pub mod network; pub mod flow_statistics;
 pub use level_init::{parse_save_file_header, HeaderError, SaveFileHeader};
-pub use level_dat::{LevelDatContent, LevelDatError, PropertyValue, SettingsEntry, StartupSettings};
+pub use level_dat::{
+    AutoplaceControlEntry, GameFinishedInfo, LevelDatContent, LevelDatError, LocalisedString,
+    MapGenSettingsInfo, MapMetadata, MapPosition, MapSettingsInfo, PropertyValue,
+    PropertyExpressionName, RandomGeneratorState, SettingsEntry, StartupSettings,
+};
 pub use surface::{Surface, SurfaceError};
 pub use force::{Force, ForceError};
 pub use network::{parse_electric_networks, parse_logistic_networks};

@@ -14,12 +14,19 @@
 //!   Each entry is a `(key, value)` pair whose value can be a Bool, Number,
 //!   String, List, Dictionary, SignedInteger or UnsignedInteger. 56 entries
 //!   decode cleanly in the fixture, ending at offset 3811.
+//! * **Decoded (real):** the map-metadata section that follows the settings
+//!   table — the `GameFinished` strings, three tick counters,
+//!   `MapGenSettings` (seed, map width/height, autoplace controls, generate-
+//!   at-start area, starting points, property-expression names, cliff
+//!   settings), `MapSettings` (a fixed 82-op optional/required scalar
+//!   sequence), six random-generator states and a trailing header. Every
+//!   field is read structurally with the advancing cursor and the section
+//!   lands exactly on offset 5568 in the fixture.
 //! * **Not decoded:** the 41 prototype-ID mapping tables that follow the
-//!   settings section. The cursor lands exactly on their first byte (a
+//!   map-metadata section. The cursor lands exactly on their first byte (a
 //!   length-prefixed string table) but they are not parsed here; the
-//!   parser stops after the settings table and reports `prototype_mappings`
-//!   as `None` — an honest "not decoded yet", never a fabricated list of
-//!   tables.
+//!   parser reports `prototype_mappings` as `None` — an honest "not decoded
+//!   yet", never a fabricated list of tables.
 //!
 //! No fixture literal strings appear in this file outside of test
 //! fixtures.
@@ -72,6 +79,193 @@ pub struct StartupSettings {
     pub offset_after: usize,
 }
 
+/// A Factorio `LocalisedString`: an optional key plus zero or more
+/// localised parameters.
+///
+/// Wire layout (verified on `fixtures/factorio-save.zip`): a `u8 has_key`;
+/// when non-zero, a length-prefixed key string, a SpaceOptimized u32
+/// parameter count, then that many nested `LocalisedString`s.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalisedString {
+    /// Whether the string carries a key.
+    pub has_key: bool,
+    /// The key (present only when [`has_key`](Self::has_key) is true).
+    pub key: Option<String>,
+    /// Nested localised parameters.
+    pub params: Vec<LocalisedString>,
+}
+
+/// A grid position decoded from the save.
+///
+/// Wire layout (verified on the fixture): an `i16` x-tag; when the tag is
+/// `0x7fff` the coordinates follow as two `i32` LE values (10 bytes total),
+/// otherwise a single `i16` y follows (4 bytes total).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapPosition {
+    /// X coordinate.
+    pub x: i32,
+    /// Y coordinate.
+    pub y: i32,
+}
+
+/// One autoplace control entry: a resource name plus three f32 scalars.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoplaceControlEntry {
+    /// The resource name.
+    pub name: String,
+    /// Autoplace frequency weight.
+    pub frequency: f32,
+    /// Autoplace size weight.
+    pub size: f32,
+    /// Autoplace richness weight.
+    pub richness: f32,
+}
+
+/// A `(expression_name, property_name)` string pair.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PropertyExpressionName {
+    /// The expression name.
+    pub expression_name: String,
+    /// The property name.
+    pub property_name: String,
+}
+
+/// The `GameFinished` section decoded from level.dat0.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GameFinishedInfo {
+    /// The victory title string.
+    pub victory_title: LocalisedString,
+    /// The victory message string.
+    pub victory_message: LocalisedString,
+    /// The victory bullet-point strings.
+    pub victory_bullet_points: Vec<LocalisedString>,
+    /// The victory final message string.
+    pub victory_final_message: LocalisedString,
+    /// The victory image path.
+    pub victory_image: String,
+    /// The lost title string.
+    pub lost_title: LocalisedString,
+    /// The lost message string.
+    pub lost_message: LocalisedString,
+    /// The lost bullet-point strings.
+    pub lost_bullet_points: Vec<LocalisedString>,
+    /// The lost final message string.
+    pub lost_final_message: LocalisedString,
+    /// The lost image path.
+    pub lost_image: String,
+    /// Whether the game has been finished (won or lost).
+    pub game_finished: bool,
+}
+
+/// The `MapGenSettings` section decoded from level.dat0.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapGenSettingsInfo {
+    /// The autoplace control entries (28 in the fixture).
+    pub autoplace_controls: Vec<AutoplaceControlEntry>,
+    /// The number of per-type autoplace settings (0 in the fixture).
+    pub autoplace_settings_per_type_count: u32,
+    /// The `default_enable_all_autoplace_controls` flag.
+    pub default_enable_all_autoplace_controls: bool,
+    /// The map seed (u32 LE).
+    pub seed: u32,
+    /// The map width in tiles.
+    pub width: u32,
+    /// The map height in tiles.
+    pub height: u32,
+    /// Top-left corner of the area to generate at start.
+    pub area_to_generate_left_top: MapPosition,
+    /// Bottom-right corner of the area to generate at start.
+    pub area_to_generate_right_bottom: MapPosition,
+    /// First u16 flag word of the generate-at-start area.
+    pub area_orientation_flags: u16,
+    /// Second u16 flag word of the generate-at-start area.
+    pub area_flags: u16,
+    /// The starting area size scalar.
+    pub starting_area_size: f32,
+    /// The `peaceful_mode` flag.
+    pub peaceful_mode: bool,
+    /// The `no_enemies_mode` flag.
+    pub no_enemies_mode: bool,
+    /// The player starting points.
+    pub starting_points: Vec<MapPosition>,
+    /// The property-expression name pairs.
+    pub property_expression_names: Vec<PropertyExpressionName>,
+    /// The cliff settings name.
+    pub cliff_name: String,
+    /// The cliff elevation-0 mode / flags byte.
+    pub cliff_elevation_0_mode: u8,
+    /// The base cliff elevation.
+    pub cliff_elevation_0: f32,
+    /// The cliff elevation interval.
+    pub cliff_elevation_interval: f32,
+    /// The cliff richness.
+    pub cliff_richness: f32,
+    /// The cliff smoothing.
+    pub cliff_smoothing: f32,
+    /// Whether territory settings are present (0 in the fixture).
+    pub territory_settings_present: bool,
+}
+
+/// The `MapSettings` section decoded from level.dat0.
+///
+/// This is a fixed sequence of 82 optional/required scalar ops (see
+/// [`parse_map_metadata`]). The required scalar values are captured; the
+/// optional scalars are consumed structurally (their presence byte decides
+/// how many payload bytes are read) so the cursor lands on the exact next
+/// byte rather than a fixed skip.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapSettingsInfo {
+    /// The total number of ops consumed in the section (82 in the fixture).
+    pub ops_parsed: usize,
+    /// The total presence + payload bytes consumed (613 in the fixture).
+    pub bytes_consumed: usize,
+    /// The required `max_failed_behavior_count` (u32 LE).
+    pub max_failed_behavior_count: u32,
+    /// The two required f64 difficulty values.
+    pub difficulty_values: [f64; 2],
+    /// The pathfinder `opt_vec_u32` element count, if present.
+    pub pathfinder_u32_count: Option<u32>,
+    /// The pathfinder `opt_vec_f64` element count, if present.
+    pub pathfinder_f64_count: Option<u32>,
+}
+
+/// One random-generator state: three u32 seed words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RandomGeneratorState {
+    /// First seed word.
+    pub word0: u32,
+    /// Second seed word.
+    pub word1: u32,
+    /// Third seed word.
+    pub word2: u32,
+}
+
+/// The map-metadata section of level.dat0: `GameFinished`, the three tick
+/// counters, `MapGenSettings`, `MapSettings`, the random generators and the
+/// trailing header.
+///
+/// Decoded structurally from the byte immediately after the startup settings
+/// table (offset 3811 in the fixture) to the first byte of the
+/// `PrototypeList<CustomInputPrototype>` table (offset 5568 in the fixture).
+#[derive(Debug, Clone)]
+pub struct MapMetadata {
+    /// The decoded `GameFinished` section.
+    pub game_finished: GameFinishedInfo,
+    /// The three tick counters (u64 LE).
+    pub ticks: [u64; 3],
+    /// The decoded `MapGenSettings` section.
+    pub map_gen_settings: MapGenSettingsInfo,
+    /// The decoded `MapSettings` section.
+    pub map_settings: MapSettingsInfo,
+    /// The six random-generator states (three u32 each).
+    pub random_generators: [RandomGeneratorState; 6],
+    /// The trailing header: a `u8` and a `u32` LE.
+    pub trailing_header: (u8, u32),
+    /// The stream offset immediately after the section — the exact byte
+    /// where the first PrototypeList table begins.
+    pub offset_after: usize,
+}
+
 /// Result of parsing the level.dat stream's lead section.
 #[derive(Debug, Clone)]
 pub struct LevelDatContent {
@@ -84,6 +278,10 @@ pub struct LevelDatContent {
     /// The entries and the offset after the settings table are real decoded
     /// data, never fabricated.
     pub settings: Option<StartupSettings>,
+    /// Decoded map metadata (GameFinished, ticks, MapGenSettings,
+    /// MapSettings, random generators, trailing header), if that section
+    /// parsed cleanly.
+    pub map_metadata: Option<MapMetadata>,
     /// Prototype ID mapping tables (41 tables).
     ///
     /// `None` means the prototype tables were not decoded: the settings
@@ -416,6 +614,544 @@ pub fn parse_startup_settings(data: &[u8], offset: &mut usize) -> Result<Startup
     })
 }
 
+/// Reads one byte from `data` at `*offset`, advancing the cursor.
+fn read_u8(data: &[u8], offset: &mut usize) -> Result<u8, LevelDatError> {
+    if *offset + 1 > data.len() {
+        return Err(LevelDatError::InvalidFormat("Insufficient data for u8".to_string()));
+    }
+    let v = data[*offset];
+    *offset += 1;
+    Ok(v)
+}
+
+/// Reads a little-endian `u16`.
+fn read_u16(data: &[u8], offset: &mut usize) -> Result<u16, LevelDatError> {
+    if *offset + 2 > data.len() {
+        return Err(LevelDatError::InvalidFormat("Insufficient data for u16".to_string()));
+    }
+    let v = u16::from_le_bytes([data[*offset], data[*offset + 1]]);
+    *offset += 2;
+    Ok(v)
+}
+
+/// Reads a little-endian `i16`.
+fn read_i16(data: &[u8], offset: &mut usize) -> Result<i16, LevelDatError> {
+    let raw = read_u16(data, offset)?;
+    Ok(raw as i16)
+}
+
+/// Reads a little-endian `u32`.
+fn read_u32(data: &[u8], offset: &mut usize) -> Result<u32, LevelDatError> {
+    if *offset + 4 > data.len() {
+        return Err(LevelDatError::InvalidFormat("Insufficient data for u32".to_string()));
+    }
+    let v = u32::from_le_bytes([
+        data[*offset],
+        data[*offset + 1],
+        data[*offset + 2],
+        data[*offset + 3],
+    ]);
+    *offset += 4;
+    Ok(v)
+}
+
+/// Reads a little-endian `i32`.
+fn read_i32(data: &[u8], offset: &mut usize) -> Result<i32, LevelDatError> {
+    let raw = read_u32(data, offset)?;
+    Ok(raw as i32)
+}
+
+/// Reads a little-endian `u64`.
+fn read_u64(data: &[u8], offset: &mut usize) -> Result<u64, LevelDatError> {
+    if *offset + 8 > data.len() {
+        return Err(LevelDatError::InvalidFormat("Insufficient data for u64".to_string()));
+    }
+    let mut b = [0u8; 8];
+    b.copy_from_slice(&data[*offset..*offset + 8]);
+    *offset += 8;
+    Ok(u64::from_le_bytes(b))
+}
+
+/// Reads a little-endian `f32`.
+fn read_f32(data: &[u8], offset: &mut usize) -> Result<f32, LevelDatError> {
+    let raw = read_u32(data, offset)?;
+    Ok(f32::from_bits(raw))
+}
+
+/// Reads a little-endian `f64`.
+fn read_f64(data: &[u8], offset: &mut usize) -> Result<f64, LevelDatError> {
+    let raw = read_u64(data, offset)?;
+    Ok(f64::from_bits(raw))
+}
+
+/// Reads a SpaceOptimized u32 (LEB128-style base-128 varint).
+fn read_space_optimized_u32(data: &[u8], offset: &mut usize) -> Result<u32, LevelDatError> {
+    let (value, consumed) = factorio_varint::decode_space_optimized_varint(&data[*offset..])
+        .map_err(|e| LevelDatError::InvalidFormat(format!("Invalid SpaceOptimized varint: {}", e)))?;
+    if value > u32::MAX as u64 {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "SpaceOptimized u32 value out of range: {}",
+            value
+        )));
+    }
+    *offset += consumed;
+    Ok(value as u32)
+}
+
+/// Reads a SpaceOptimized-length-prefixed string (varint length + utf8 bytes).
+fn read_space_string(data: &[u8], offset: &mut usize) -> Result<String, LevelDatError> {
+    let length = read_space_optimized_u32(data, offset)? as usize;
+    if *offset + length > data.len() {
+        return Err(LevelDatError::InvalidFormat(
+            "Insufficient data for string payload".to_string(),
+        ));
+    }
+    let s = String::from_utf8(data[*offset..*offset + length].to_vec())
+        .map_err(|e| LevelDatError::InvalidFormat(format!("Invalid string payload: {}", e)))?;
+    *offset += length;
+    Ok(s)
+}
+
+/// Reads a `LocalisedString` (a `u8` presence byte; when set, a key string,
+/// a varint parameter count, and that many nested `LocalisedString`s).
+fn read_localised_string(
+    data: &[u8],
+    offset: &mut usize,
+) -> Result<LocalisedString, LevelDatError> {
+    let has_key = read_u8(data, offset)? != 0;
+    if has_key {
+        let key = read_space_string(data, offset)?;
+        let param_count = read_space_optimized_u32(data, offset)? as usize;
+        let mut params = Vec::with_capacity(param_count);
+        for _ in 0..param_count {
+            params.push(read_localised_string(data, offset)?);
+        }
+        Ok(LocalisedString {
+            has_key: true,
+            key: Some(key),
+            params,
+        })
+    } else {
+        Ok(LocalisedString {
+            has_key: false,
+            key: None,
+            params: Vec::new(),
+        })
+    }
+}
+
+/// Reads a `MapPosition` (an `i16` x-tag; `0x7fff` -> `i32` x + `i32` y,
+/// otherwise an `i16` y).
+fn read_map_position(data: &[u8], offset: &mut usize) -> Result<MapPosition, LevelDatError> {
+    let x_tag = read_i16(data, offset)?;
+    if x_tag == i16::MAX {
+        let x = read_i32(data, offset)?;
+        let y = read_i32(data, offset)?;
+        Ok(MapPosition { x, y })
+    } else {
+        let y = read_i16(data, offset)?;
+        Ok(MapPosition {
+            x: x_tag as i32,
+            y: y as i32,
+        })
+    }
+}
+
+/// Reads one optional 8-byte scalar: a `u8` presence flag, then the payload
+/// bytes only when the flag is set. Returns `(present, bytes_read)`.
+fn read_opt8(data: &[u8], offset: &mut usize) -> Result<(bool, usize), LevelDatError> {
+    let present = read_u8(data, offset)? != 0;
+    if present {
+        if *offset + 8 > data.len() {
+            return Err(LevelDatError::InvalidFormat(
+                "Insufficient data for opt_8 payload".to_string(),
+            ));
+        }
+        *offset += 8;
+        Ok((true, 9))
+    } else {
+        Ok((false, 1))
+    }
+}
+
+/// Reads one optional 4-byte scalar.
+fn read_opt4(data: &[u8], offset: &mut usize) -> Result<(bool, usize), LevelDatError> {
+    let present = read_u8(data, offset)? != 0;
+    if present {
+        if *offset + 4 > data.len() {
+            return Err(LevelDatError::InvalidFormat(
+                "Insufficient data for opt_4 payload".to_string(),
+            ));
+        }
+        *offset += 4;
+        Ok((true, 5))
+    } else {
+        Ok((false, 1))
+    }
+}
+
+/// Reads one optional 1-byte scalar.
+fn read_opt1(data: &[u8], offset: &mut usize) -> Result<(bool, usize), LevelDatError> {
+    let present = read_u8(data, offset)? != 0;
+    if present {
+        if *offset + 1 > data.len() {
+            return Err(LevelDatError::InvalidFormat(
+                "Insufficient data for opt_1 payload".to_string(),
+            ));
+        }
+        *offset += 1;
+        Ok((true, 2))
+    } else {
+        Ok((false, 1))
+    }
+}
+
+/// Reads an optional u32 vector: a `u8` presence flag; when set, a
+/// SpaceOptimized u32 count followed by `count * 4` bytes. Returns the
+/// element count when present.
+fn read_opt_vec_u32(data: &[u8], offset: &mut usize) -> Result<Option<u32>, LevelDatError> {
+    let present = read_u8(data, offset)? != 0;
+    if present {
+        let count = read_space_optimized_u32(data, offset)?;
+        let bytes = (count as usize) * 4;
+        if *offset + bytes > data.len() {
+            return Err(LevelDatError::InvalidFormat(
+                "Insufficient data for opt_vec_u32 payload".to_string(),
+            ));
+        }
+        *offset += bytes;
+        Ok(Some(count))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Reads an optional f64 vector (presence flag; when set a SpaceOptimized
+/// u32 count followed by `count * 8` bytes). Returns the element count when
+/// present.
+fn read_opt_vec_f64(data: &[u8], offset: &mut usize) -> Result<Option<u32>, LevelDatError> {
+    let present = read_u8(data, offset)? != 0;
+    if present {
+        let count = read_space_optimized_u32(data, offset)?;
+        let bytes = (count as usize) * 8;
+        if *offset + bytes > data.len() {
+            return Err(LevelDatError::InvalidFormat(
+                "Insufficient data for opt_vec_f64 payload".to_string(),
+            ));
+        }
+        *offset += bytes;
+        Ok(Some(count))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Parses the map-metadata section of level.dat0.
+///
+/// This section begins at the byte immediately after the startup settings
+/// table and consists, in order, of:
+///
+/// 1. **GameFinished** — the victory/lost localised strings plus a final
+///    `game_finished` flag.
+/// 2. **Three tick counters** — three `u64` LE values.
+/// 3. **MapGenSettings** — the autoplace controls, map seed/width/height,
+///    the generate-at-start area, starting points, property-expression names
+///    and the cliff settings.
+/// 4. **MapSettings** — a fixed 82-op sequence of optional/required scalars.
+/// 5. **RandomGenerators** — six states, each three `u32` LE seed words.
+/// 6. **Trailing header** — a `u8` followed by a `u32` LE.
+///
+/// Every field is read structurally from `data` via the advancing cursor; no
+/// fixed byte count is skipped. On success the cursor lands exactly on the
+/// first byte of the `PrototypeList<CustomInputPrototype>` table that
+/// follows (offset 5568 in the fixture).
+pub fn parse_map_metadata(data: &[u8], offset: &mut usize) -> Result<MapMetadata, LevelDatError> {
+    // ---- 1. GameFinished ---------------------------------------------------
+    let victory_title = read_localised_string(data, offset)?;
+    let victory_message = read_localised_string(data, offset)?;
+    let victory_bullet_count = read_space_optimized_u32(data, offset)? as usize;
+    let mut victory_bullet_points = Vec::with_capacity(victory_bullet_count);
+    for _ in 0..victory_bullet_count {
+        victory_bullet_points.push(read_localised_string(data, offset)?);
+    }
+    let victory_final_message = read_localised_string(data, offset)?;
+    let victory_image = read_space_string(data, offset)?;
+    let lost_title = read_localised_string(data, offset)?;
+    let lost_message = read_localised_string(data, offset)?;
+    let lost_bullet_count = read_space_optimized_u32(data, offset)? as usize;
+    let mut lost_bullet_points = Vec::with_capacity(lost_bullet_count);
+    for _ in 0..lost_bullet_count {
+        lost_bullet_points.push(read_localised_string(data, offset)?);
+    }
+    let lost_final_message = read_localised_string(data, offset)?;
+    let lost_image = read_space_string(data, offset)?;
+    let game_finished = read_u8(data, offset)? != 0;
+
+    let game_finished_info = GameFinishedInfo {
+        victory_title,
+        victory_message,
+        victory_bullet_points,
+        victory_final_message,
+        victory_image,
+        lost_title,
+        lost_message,
+        lost_bullet_points,
+        lost_final_message,
+        lost_image,
+        game_finished,
+    };
+
+    // ---- 2. Three tick counters -------------------------------------------
+    let tick1 = read_u64(data, offset)?;
+    let tick2 = read_u64(data, offset)?;
+    let tick3 = read_u64(data, offset)?;
+
+    // ---- 3. MapGenSettings -------------------------------------------------
+    let autoplace_count = read_space_optimized_u32(data, offset)? as usize;
+    let mut autoplace_controls = Vec::with_capacity(autoplace_count);
+    for _ in 0..autoplace_count {
+        let name = read_space_string(data, offset)?;
+        let frequency = read_f32(data, offset)?;
+        let size = read_f32(data, offset)?;
+        let richness = read_f32(data, offset)?;
+        autoplace_controls.push(AutoplaceControlEntry {
+            name,
+            frequency,
+            size,
+            richness,
+        });
+    }
+
+    let per_type_count = read_space_optimized_u32(data, offset)?;
+    for _ in 0..per_type_count {
+        let _control_type = read_u8(data, offset)?;
+        let _treat_missing_as_default = read_u8(data, offset)?;
+        let entries = read_space_optimized_u32(data, offset)? as usize;
+        for _ in 0..entries {
+            let _name = read_space_string(data, offset)?;
+            let _frequency = read_f32(data, offset)?;
+            let _size = read_f32(data, offset)?;
+            let _richness = read_f32(data, offset)?;
+        }
+    }
+
+    let default_enable_all_autoplace_controls = read_u8(data, offset)? != 0;
+    let seed = read_u32(data, offset)?;
+    let width = read_u32(data, offset)?;
+    let height = read_u32(data, offset)?;
+    let area_to_generate_left_top = read_map_position(data, offset)?;
+    let area_to_generate_right_bottom = read_map_position(data, offset)?;
+    let area_orientation_flags = read_u16(data, offset)?;
+    let area_flags = read_u16(data, offset)?;
+    let starting_area_size = read_f32(data, offset)?;
+    let peaceful_mode = read_u8(data, offset)? != 0;
+    let no_enemies_mode = read_u8(data, offset)? != 0;
+
+    let starting_points_count = read_space_optimized_u32(data, offset)? as usize;
+    let mut starting_points = Vec::with_capacity(starting_points_count);
+    for _ in 0..starting_points_count {
+        starting_points.push(read_map_position(data, offset)?);
+    }
+
+    let property_expression_count = read_space_optimized_u32(data, offset)? as usize;
+    let mut property_expression_names = Vec::with_capacity(property_expression_count);
+    for _ in 0..property_expression_count {
+        let expression_name = read_space_string(data, offset)?;
+        let property_name = read_space_string(data, offset)?;
+        property_expression_names.push(PropertyExpressionName {
+            expression_name,
+            property_name,
+        });
+    }
+
+    let cliff_name = read_space_string(data, offset)?;
+    let cliff_elevation_0_mode = read_u8(data, offset)?;
+    let cliff_elevation_0 = read_f32(data, offset)?;
+    let cliff_elevation_interval = read_f32(data, offset)?;
+    let cliff_richness = read_f32(data, offset)?;
+    let cliff_smoothing = read_f32(data, offset)?;
+
+    let territory_settings_present = read_u8(data, offset)? != 0;
+    if territory_settings_present {
+        // The verified fixtures carry a 0 here, so this branch is not
+        // exercised by them; it is implemented structurally so the cursor
+        // stays honest if the flag is ever set: a varint unit count,
+        // per-unit position + radius, then a u32 build distance and a u32
+        // minimum separation.
+        let unit_count = read_space_optimized_u32(data, offset)? as usize;
+        for _ in 0..unit_count {
+            let _position = read_map_position(data, offset)?;
+            let _radius = read_u16(data, offset)?;
+        }
+        let _build_distance = read_u32(data, offset)?;
+        let _min_separation = read_u32(data, offset)?;
+    }
+
+    let map_gen_settings = MapGenSettingsInfo {
+        autoplace_controls,
+        autoplace_settings_per_type_count: per_type_count,
+        default_enable_all_autoplace_controls,
+        seed,
+        width,
+        height,
+        area_to_generate_left_top,
+        area_to_generate_right_bottom,
+        area_orientation_flags,
+        area_flags,
+        starting_area_size,
+        peaceful_mode,
+        no_enemies_mode,
+        starting_points,
+        property_expression_names,
+        cliff_name,
+        cliff_elevation_0_mode,
+        cliff_elevation_0,
+        cliff_elevation_interval,
+        cliff_richness,
+        cliff_smoothing,
+        territory_settings_present,
+    };
+
+    // ---- 4. MapSettings (fixed 82-op sequence) ----------------------------
+    let map_settings_start = *offset;
+    let mut ops_parsed = 0usize;
+
+    // pollution (11): opt_1, 10x opt_8
+    read_opt1(data, offset)?;
+    ops_parsed += 1;
+    for _ in 0..10 {
+        read_opt8(data, offset)?;
+        ops_parsed += 1;
+    }
+    // enemy_evolution (4): opt_1, 3x opt_8
+    read_opt1(data, offset)?;
+    ops_parsed += 1;
+    for _ in 0..3 {
+        read_opt8(data, offset)?;
+        ops_parsed += 1;
+    }
+    // enemy_expansion (19): opt_1, 4x opt_4, 5x opt_8, 2x opt_4, opt_8,
+    // 6x opt_4
+    read_opt1(data, offset)?;
+    ops_parsed += 1;
+    for _ in 0..4 {
+        read_opt4(data, offset)?;
+        ops_parsed += 1;
+    }
+    for _ in 0..5 {
+        read_opt8(data, offset)?;
+        ops_parsed += 1;
+    }
+    for _ in 0..2 {
+        read_opt4(data, offset)?;
+        ops_parsed += 1;
+    }
+    read_opt8(data, offset)?;
+    ops_parsed += 1;
+    for _ in 0..6 {
+        read_opt4(data, offset)?;
+        ops_parsed += 1;
+    }
+    // unit_group (12): 7x opt_8, 4x opt_4, opt_8
+    for _ in 0..7 {
+        read_opt8(data, offset)?;
+        ops_parsed += 1;
+    }
+    for _ in 0..4 {
+        read_opt4(data, offset)?;
+        ops_parsed += 1;
+    }
+    read_opt8(data, offset)?;
+    ops_parsed += 1;
+    // pathfinder (31): opt_1, opt_8, 3x opt_4, opt_8, opt_4, opt_8, opt_4,
+    // 12x opt_8, 4x opt_4, opt_8, opt_4, opt_8, opt_vec_u32, opt_vec_f64,
+    // opt_4
+    read_opt1(data, offset)?;
+    ops_parsed += 1;
+    read_opt8(data, offset)?;
+    ops_parsed += 1;
+    for _ in 0..3 {
+        read_opt4(data, offset)?;
+        ops_parsed += 1;
+    }
+    read_opt8(data, offset)?;
+    ops_parsed += 1;
+    read_opt4(data, offset)?;
+    ops_parsed += 1;
+    read_opt8(data, offset)?;
+    ops_parsed += 1;
+    read_opt4(data, offset)?;
+    ops_parsed += 1;
+    for _ in 0..12 {
+        read_opt8(data, offset)?;
+        ops_parsed += 1;
+    }
+    for _ in 0..4 {
+        read_opt4(data, offset)?;
+        ops_parsed += 1;
+    }
+    read_opt8(data, offset)?;
+    ops_parsed += 1;
+    read_opt4(data, offset)?;
+    ops_parsed += 1;
+    read_opt8(data, offset)?;
+    ops_parsed += 1;
+    let pathfinder_u32_count = read_opt_vec_u32(data, offset)?;
+    ops_parsed += 1;
+    let pathfinder_f64_count = read_opt_vec_f64(data, offset)?;
+    ops_parsed += 1;
+    read_opt4(data, offset)?;
+    ops_parsed += 1;
+    // max_failed_behavior_count + difficulty (3): req_4, req_8, req_8
+    let max_failed_behavior_count = read_u32(data, offset)?;
+    ops_parsed += 1;
+    let difficulty_values = [read_f64(data, offset)?, read_f64(data, offset)?];
+    ops_parsed += 2;
+    // asteroid (2): opt_8, opt_4
+    read_opt8(data, offset)?;
+    ops_parsed += 1;
+    read_opt4(data, offset)?;
+    ops_parsed += 1;
+
+    let bytes_consumed = *offset - map_settings_start;
+    let map_settings_info = MapSettingsInfo {
+        ops_parsed,
+        bytes_consumed,
+        max_failed_behavior_count,
+        difficulty_values,
+        pathfinder_u32_count,
+        pathfinder_f64_count,
+    };
+
+    // ---- 5. RandomGenerators: 6 x (3 x u32 LE) ----------------------------
+    let mut random_generators = [RandomGeneratorState {
+        word0: 0,
+        word1: 0,
+        word2: 0,
+    };
+    6];
+    for gen in random_generators.iter_mut() {
+        gen.word0 = read_u32(data, offset)?;
+        gen.word1 = read_u32(data, offset)?;
+        gen.word2 = read_u32(data, offset)?;
+    }
+
+    // ---- 6. Trailing header: u8 + u32 LE ----------------------------------
+    let trailing_u8 = read_u8(data, offset)?;
+    let trailing_u32 = read_u32(data, offset)?;
+
+    let offset_after = *offset;
+    Ok(MapMetadata {
+        game_finished: game_finished_info,
+        ticks: [tick1, tick2, tick3],
+        map_gen_settings,
+        map_settings: map_settings_info,
+        random_generators,
+        trailing_header: (trailing_u8, trailing_u32),
+        offset_after,
+    })
+}
+
 /// Parses the 41 prototype ID mapping tables.
 ///
 /// These tables follow the settings section in the stream. They are NOT
@@ -443,9 +1179,20 @@ pub fn parse_level_dat_content(data: &[u8]) -> Result<LevelDatContent, LevelDatE
     let mut offset = 0;
     let mods = parse_header_and_mods(data, &mut offset)?;
     let settings = parse_startup_settings(data, &mut offset).ok();
+    // The map-metadata section (GameFinished, ticks, MapGenSettings,
+    // MapSettings, random generators and the trailing header) begins at the
+    // byte right after the settings table. It is only decoded when the
+    // settings table parsed cleanly, since its start offset depends on it.
+    let map_metadata = if settings.is_some() {
+        let mut cursor = offset;
+        parse_map_metadata(data, &mut cursor).ok()
+    } else {
+        None
+    };
     Ok(LevelDatContent {
         mods,
         settings,
+        map_metadata,
         prototype_mappings: None,
     })
 }
@@ -661,5 +1408,176 @@ mod tests {
         let data: &[u8] = &[];
         let mut offset = 0;
         assert!(parse_prototype_tables(data, &mut offset).is_err());
+    }
+
+    /// Loads and inflates the `level.dat0` member of `fixtures/_autosave1.zip`.
+    fn load_autosave1_level_dat0() -> Option<Vec<u8>> {
+        let p = "../../fixtures/_autosave1.zip";
+        if !std::path::Path::new(p).exists() {
+            return None;
+        }
+        use flate2::read::ZlibDecoder;
+        use std::io::Read;
+        let file = std::fs::File::open(p).ok()?;
+        let mut za = zip::ZipArchive::new(file).ok()?;
+        let name = za
+            .file_names()
+            .find(|n| n.ends_with("/level.dat0"))?
+            .to_string();
+        let mut raw = Vec::new();
+        za.by_name(&name).ok()?.read_to_end(&mut raw).ok()?;
+        let mut d0 = Vec::new();
+        ZlibDecoder::new(raw.as_slice()).read_to_end(&mut d0).ok()?;
+        Some(d0)
+    }
+
+    /// Runs the full lead-section parse (header + mods + settings + map
+    /// metadata) over `buf`, returning the decoded metadata on success.
+    fn parse_full_lead(buf: &[u8]) -> Option<MapMetadata> {
+        let mut offset = 0;
+        parse_header_and_mods(buf, &mut offset).ok()?;
+        parse_startup_settings(buf, &mut offset).ok()?;
+        parse_map_metadata(buf, &mut offset).ok()
+    }
+
+    #[test]
+    fn test_map_metadata_factorio_save_lands_at_5568() {
+        let Some(data) = load_inflated_level_dat0() else {
+            eprintln!("fixture extraction missing; skipping");
+            return;
+        };
+
+        let mut offset = 0;
+        parse_header_and_mods(&data, &mut offset).unwrap();
+        let settings = parse_startup_settings(&data, &mut offset).unwrap();
+        assert_eq!(settings.offset_after, 3811);
+        let start = offset;
+        let meta = parse_map_metadata(&data, &mut offset).unwrap();
+
+        // Exact landing offset: from 3811 to 5568.
+        assert_eq!(meta.offset_after, 5568);
+        assert_eq!(offset, 5568);
+        assert_eq!(start, 3811);
+
+        // Extracted tick & seed (real fixture values).
+        assert_eq!(meta.ticks, [101520001u64, 101520001u64, 101520001u64]);
+        assert_eq!(meta.map_gen_settings.seed, 0xf5d587a9);
+        assert_eq!(meta.map_gen_settings.seed, 4124411817u32);
+        assert_eq!(meta.map_gen_settings.width, 2000000);
+        assert_eq!(meta.map_gen_settings.height, 2000000);
+
+        // GameFinished strings are real fixture data (no fabrication).
+        assert_eq!(
+            meta.game_finished.victory_title.key.as_deref(),
+            Some("gui-game-finished.victory")
+        );
+        assert_eq!(meta.game_finished.victory_bullet_points.len(), 4);
+        assert_eq!(
+            meta.game_finished.lost_image,
+            "__core__/graphics/defeat.png"
+        );
+        assert!(!meta.game_finished.game_finished);
+
+        // MapGenSettings structural fields.
+        assert_eq!(meta.map_gen_settings.autoplace_controls.len(), 28);
+        assert_eq!(meta.map_gen_settings.autoplace_controls[0].name, "aquilo_crude_oil");
+        assert_eq!(meta.map_gen_settings.cliff_name, "cliff");
+        assert!(!meta.map_gen_settings.territory_settings_present);
+
+        // MapSettings consumed all 82 ops over 613 bytes.
+        assert_eq!(meta.map_settings.ops_parsed, 82);
+        assert_eq!(meta.map_settings.bytes_consumed, 613);
+        assert_eq!(meta.map_settings.max_failed_behavior_count, 3);
+
+        // The cursor lands exactly on the first byte of the
+        // PrototypeList<CustomInputPrototype> table:
+        // [01 00 0c "custom-input" 16 00 ...].
+        assert_eq!(&data[5568..5571], &[0x01, 0x00, 0x0c]);
+        assert_eq!(&data[5571..5571 + "custom-input".len()], b"custom-input");
+    }
+
+    #[test]
+    fn test_map_metadata_autosave1_lands_at_5568() {
+        let Some(data) = load_autosave1_level_dat0() else {
+            eprintln!("fixture missing; skipping");
+            return;
+        };
+
+        let mut offset = 0;
+        parse_header_and_mods(&data, &mut offset).unwrap();
+        let settings = parse_startup_settings(&data, &mut offset).unwrap();
+        assert_eq!(settings.offset_after, 3811);
+        let meta = parse_map_metadata(&data, &mut offset).unwrap();
+
+        // Same structural layout, different world time -> different ticks.
+        assert_eq!(meta.offset_after, 5568);
+        assert_eq!(offset, 5568);
+        assert_eq!(meta.ticks, [101628001u64, 101628001u64, 101628001u64]);
+        assert_eq!(meta.map_gen_settings.seed, 0xf5d587a9);
+        assert_eq!(meta.map_gen_settings.width, 2000000);
+        assert_eq!(meta.map_gen_settings.height, 2000000);
+        assert_eq!(meta.map_settings.ops_parsed, 82);
+        assert_eq!(meta.map_settings.bytes_consumed, 613);
+
+        // The landing bytes are identical across fixtures.
+        assert_eq!(&data[5568..5571], &[0x01, 0x00, 0x0c]);
+        assert_eq!(&data[5571..5571 + "custom-input".len()], b"custom-input");
+    }
+
+    #[test]
+    fn test_map_metadata_truncation() {
+        // 8 bytes of zero is far too short for the GameFinished section.
+        let data = &[0u8; 8];
+        let mut offset = 0;
+        assert!(parse_map_metadata(data, &mut offset).is_err());
+        // An empty buffer is trivially rejected as well.
+        let mut offset2 = 0;
+        assert!(parse_map_metadata(&[], &mut offset2).is_err());
+    }
+
+    #[test]
+    fn test_map_metadata_mutation_changes_output() {
+        let Some(data) = load_inflated_level_dat0() else {
+            eprintln!("fixture extraction missing; skipping");
+            return;
+        };
+
+        let original = parse_full_lead(&data).expect("original fixture must parse");
+
+        // Flip a byte inside the victory_title key string ("gui-game-..."
+        // starts at offset 3813). The parsed key must change (or the parse
+        // must fail); it must not silently produce the identical output.
+        let mut mutated = data.clone();
+        mutated[3813] ^= 0x01;
+        match parse_full_lead(&mutated) {
+            Some(m2) => {
+                assert_ne!(
+                    m2.game_finished.victory_title.key,
+                    original.game_finished.victory_title.key
+                );
+            }
+            None => {
+                // A structural rejection is also acceptable.
+            }
+        }
+    }
+
+    #[test]
+    fn test_map_metadata_mutation_seed_byte_changes_seed() {
+        let Some(data) = load_inflated_level_dat0() else {
+            eprintln!("fixture extraction missing; skipping");
+            return;
+        };
+
+        let original = parse_full_lead(&data).expect("original fixture must parse");
+        let original_seed = original.map_gen_settings.seed;
+
+        // The map seed is a u32 LE at offset 4800..4804. Flip its second
+        // byte; the parse still lands at 5568 but reports a different seed.
+        let mut mutated = data.clone();
+        mutated[4801] ^= 0x01;
+        let m2 = parse_full_lead(&mutated).expect("seed mutation must still land at 5568");
+        assert_eq!(m2.offset_after, 5568);
+        assert_ne!(m2.map_gen_settings.seed, original_seed);
     }
 }
