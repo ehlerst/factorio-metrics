@@ -279,6 +279,7 @@ dependencies = [
  "clap",
  "factorio-archive",
  "factorio-metadata",
+ "factorio-metrics",
  "factorio-save-state",
  "factorio-stream",
  "factorio-varint",

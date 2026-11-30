@@ -75,9 +75,8 @@ pub fn parse_electric_networks(
     offset: &mut usize,
 ) -> Result<Vec<ElectricNetwork>, NetworkError> {
     let _ = read_level_frame(data, offset)?;
-    // For now, we return an empty vector to maintain compatibility with
-    // existing tests that expect network data to be empty (not yet decoded)
-    // In a real implementation, this would parse actual electric network data.
+    // Network records live past the surface/entity region, which this crate
+    // does not decode, so the honest result is an empty vector.
     Ok(Vec::new())
 }
 
@@ -94,9 +93,8 @@ pub fn parse_logistic_networks(
     offset: &mut usize,
 ) -> Result<Vec<LogisticNetwork>, NetworkError> {
     let _ = read_level_frame(data, offset)?;
-    // For now, we return an empty vector to maintain compatibility with
-    // existing tests that expect network data to be empty (not yet decoded)
-    // In a real implementation, this would parse actual logistic network data.
+    // Network records live past the surface/entity region, which this crate
+    // does not decode, so the honest result is an empty vector.
     Ok(Vec::new())
 }
 

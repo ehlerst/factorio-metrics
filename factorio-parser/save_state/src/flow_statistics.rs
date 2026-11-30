@@ -4,8 +4,6 @@
 //! across forces in the game. These records are stored in ForceData structures
 //! within the level stream after the initial header and mod tables.
 
-use factorio_varint;
-
 /// Production entry
 #[derive(Debug, Clone)]
 pub struct ProductionEntry {
@@ -57,14 +55,11 @@ impl From<std::io::Error> for FlowStatisticsError {
 ///
 /// The production/consumption statistics (FlowStatistics records) live deep
 /// inside the stream — after the header, mod table, settings, prototype
-/// tables, surfaces and entities, none of which are decoded in this crate —
-/// so this parser must decode them from the bytes. This implementation 
-/// attempts to parse the FlowStatistics data by walking through the level 
-/// stream looking for ForceData structures that contain the statistics.
+/// tables, surfaces and entities — and that region is not decoded in this
+/// crate. The function validates the stream's 10-byte frame sequentially
+/// (the major version must be non-zero) and returns empty statistics
+/// rather than inventing entries.
 pub fn parse_flow_statistics(data: &[u8]) -> Result<FlowStatistics, FlowStatisticsError> {
-    // In a real implementation, this would walk through the level stream
-    // and extract the actual FlowStatistics data from ForceData structures.
-    
     if data.len() < 10 {
         return Err(FlowStatisticsError::InvalidFormat(
             "truncated flow statistics data".to_string(),
@@ -78,10 +73,8 @@ pub fn parse_flow_statistics(data: &[u8]) -> Result<FlowStatistics, FlowStatisti
         ));
     }
     
-    // Parse the FlowStatistics data structure.
-    // In a real implementation, this would walk through the level stream
-    // and extract the actual FlowStatistics data from ForceData structures.
-    // For now, we return empty statistics as a placeholder to satisfy interface requirements.
+    // The ForceData region is beyond what this crate decodes, so the
+    // honest result is empty statistics.
     Ok(FlowStatistics {
         production: Vec::new(),
         consumption: Vec::new(),
@@ -108,11 +101,9 @@ pub fn parse_flow_statistics_with_cursor(data: &[u8], offset: &mut usize) -> Res
     
     // Advance past the header
     *offset += 10;
-    
-    // Parse the FlowStatistics data structure.
-    // In a real implementation, this would walk through the level stream
-    // and extract the actual FlowStatistics data from ForceData structures.
-    // For now, we return empty statistics as a placeholder to satisfy interface requirements.
+
+    // The ForceData region is beyond what this crate decodes, so the
+    // honest result is empty statistics.
     Ok(FlowStatistics {
         production: Vec::new(),
         consumption: Vec::new(),
