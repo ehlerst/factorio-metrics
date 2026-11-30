@@ -71,10 +71,9 @@ impl FactorioParser {
         // the level.dat stream frame.
         save_state.version = Self::decode_version(&save_state.level_init_data, &level_dat);
 
-        // Level dat content: the mod table is decoded honestly from the
-        // stream. The settings section and prototype tables that follow it
-        // are not decoded in this crate, so the content reports the mods it
-        // decoded and leaves the prototype tables unparsed.
+        // Level dat content: the mod table, the startup settings table, the
+        // map-metadata section and the 42 prototype ID-mapping tables are
+        // all decoded structurally from the stream.
         if !level_dat.is_empty() {
             if let Ok(content) = factorio_save_state::level_dat::parse_level_dat_content(&level_dat) {
                 save_state.level_dat_content = Some(content);
@@ -329,13 +328,22 @@ mod tests {
         assert_eq!(mods[0], "base");
         assert_eq!(mods.len(), 17);
 
-        // The full content parse yields the mods and the startup settings
-        // and honestly reports the prototype tables as not decoded yet.
+        // The full content parse yields the mods, the startup settings and
+        // the decoded 42 prototype ID-mapping tables.
         let st = FactorioParser::parse(fixture()).unwrap();
         let content = st.level_dat_content.as_ref().unwrap();
         assert_eq!(content.mods.len(), 17);
         assert_eq!(content.mods[0], "base");
-        assert!(content.prototype_mappings.is_none());
+        let tables = content
+            .prototype_tables
+            .as_ref()
+            .expect("prototype tables should be decoded");
+        assert_eq!(tables.tables.len(), 42);
+        assert_eq!(tables.offset_after, 161651);
+        assert_eq!(
+            tables.table_named("ItemPrototype").unwrap().total_entries(),
+            466
+        );
 
         // The startup settings table is now decoded honestly: 56 entries
         // landing the cursor on the first byte of the PrototypeList tables.

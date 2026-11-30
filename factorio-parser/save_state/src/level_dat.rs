@@ -22,11 +22,12 @@
 //!   sequence), six random-generator states and a trailing header. Every
 //!   field is read structurally with the advancing cursor and the section
 //!   lands exactly on offset 5568 in the fixture.
-//! * **Not decoded:** the 41 prototype-ID mapping tables that follow the
-//!   map-metadata section. The cursor lands exactly on their first byte (a
-//!   length-prefixed string table) but they are not parsed here; the
-//!   parser reports `prototype_mappings` as `None` — an honest "not decoded
-//!   yet", never a fabricated list of tables.
+//! * **Decoded (real):** the 42 `PrototypeList<T>` ID-mapping tables that
+//!   follow the map-metadata section (offset 5568 in the fixture). Each
+//!   table is read structurally — a fixed-width group count, then per group
+//!   a SpaceOptimized-length-prefixed group name, a fixed-width entry count
+//!   and `(name, id)` pairs — and the section lands exactly on offset 161651
+//!   in the fixture (the first byte of the applied-migrations list).
 //!
 //! No fixture literal strings appear in this file outside of test
 //! fixtures.
@@ -266,6 +267,127 @@ pub struct MapMetadata {
     pub offset_after: usize,
 }
 
+/// One `(name, id)` mapping inside a prototype table group.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrototypeEntry {
+    /// The prototype name as stored in the table.
+    pub name: String,
+    /// The prototype ID assigned to this name.
+    pub id: u32,
+}
+
+/// One named group of [`PrototypeEntry`] mappings within a table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrototypeGroup {
+    /// The group name as stored in the table.
+    pub name: String,
+    /// The entries in stream order.
+    pub entries: Vec<PrototypeEntry>,
+}
+
+/// One of the 42 `PrototypeList<T>` ID-mapping tables.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrototypeTable {
+    /// The schema name of the table (see [`PROTOTYPE_TABLE_LAYOUT`]).
+    pub table_name: &'static str,
+    /// The width in bytes of the table's integer fields (1, 2 or 4).
+    pub width_bytes: u8,
+    /// The decoded groups in stream order.
+    pub groups: Vec<PrototypeGroup>,
+}
+
+impl PrototypeTable {
+    /// The total number of entries across all groups.
+    pub fn total_entries(&self) -> usize {
+        self.groups.iter().map(|g| g.entries.len()).sum()
+    }
+
+    /// The first entry carrying `id`, searching groups in stream order.
+    pub fn find_by_id(&self, id: u32) -> Option<&PrototypeEntry> {
+        self.groups.iter().find_map(|g| g.entries.iter().find(|e| e.id == id))
+    }
+}
+
+/// The decoded set of all 42 `PrototypeList<T>` ID-mapping tables.
+///
+/// Downstream parsers (FlowStatistics, ElectricNetwork, ...) use this to
+/// resolve Item/Fluid/Entity/Quality IDs back to prototype names.
+#[derive(Debug, Clone)]
+pub struct PrototypeTables {
+    /// The 42 decoded tables in stream order.
+    pub tables: Vec<PrototypeTable>,
+    /// The stream offset immediately after the last table — the first byte
+    /// of the applied-migrations list that follows.
+    pub offset_after: usize,
+}
+
+impl PrototypeTables {
+    /// The table with the given schema name, if present.
+    pub fn table_named(&self, name: &str) -> Option<&PrototypeTable> {
+        self.tables.iter().find(|t| t.table_name == name)
+    }
+
+    /// Resolves `id` to its prototype name within the named table.
+    pub fn resolve(&self, table_name: &str, id: u32) -> Option<String> {
+        self.table_named(table_name)?
+            .groups
+            .iter()
+            .find_map(|g| g.entries.iter().find(|e| e.id == id))
+            .map(|e| e.name.clone())
+    }
+}
+
+/// The exact 42-table `PrototypeList<T>` sequence found in level.dat0,
+/// paired with each table's integer-field width in bytes.
+///
+/// Verified byte-exact from offset 5568 to offset 161651 in both
+/// `fixtures/factorio-save.zip` and `fixtures/_autosave1.zip` (the
+/// `PrototypeList` serialisation in Factorio's `Map.cpp`).
+pub const PROTOTYPE_TABLE_LAYOUT: &[(&str, u8)] = &[
+    ("CustomInputPrototype", 2),
+    ("EquipmentGridPrototype", 1),
+    ("ItemPrototype", 2),
+    ("CollisionLayerPrototype", 2),
+    ("AirbornePollutantPrototype", 2),
+    ("TilePrototype", 2),
+    ("DecorativePrototype", 2),
+    ("TechnologyPrototype", 2),
+    ("EntityPrototype", 2),
+    ("ParticlePrototype", 2),
+    ("RecipeCategory", 2),
+    ("ItemSubGroup", 2),
+    ("ItemGroup", 1),
+    ("FluidPrototype", 2),
+    ("VirtualSignalPrototype", 2),
+    ("AmmoCategory", 1),
+    ("FuelCategory", 1),
+    ("ResourceCategory", 1),
+    ("EquipmentPrototype", 2),
+    ("NamedNoiseFunction", 4),
+    ("NamedNoiseExpression", 4),
+    ("AutoplaceControl", 1),
+    ("DamageType", 1),
+    ("RecipePrototype", 2),
+    ("AchievementPrototype", 2),
+    ("ModuleCategory", 1),
+    ("EquipmentCategory", 1),
+    ("ModSettingPrototype", 2),
+    ("TrivialSmokePrototype", 1),
+    ("AsteroidChunkPrototype", 2),
+    ("QualityPrototype", 1),
+    ("SurfacePropertyPrototype", 2),
+    ("SpaceLocationPrototype", 2),
+    ("SpaceConnectionPrototype", 2),
+    ("ProcessionLayerInheritanceGroup", 1),
+    ("ProcessionPrototype", 2),
+    ("ActiveTriggerPrototype", 2),
+    ("ShortcutPrototype", 2),
+    ("BurnerUsagePrototype", 2),
+    ("SurfacePrototype", 2),
+    ("ModData", 4),
+    ("CustomEventPrototype", 2),
+];
+
 /// Result of parsing the level.dat stream's lead section.
 #[derive(Debug, Clone)]
 pub struct LevelDatContent {
@@ -282,12 +404,12 @@ pub struct LevelDatContent {
     /// MapSettings, random generators, trailing header), if that section
     /// parsed cleanly.
     pub map_metadata: Option<MapMetadata>,
-    /// Prototype ID mapping tables (41 tables).
+    /// The decoded 42 `PrototypeList<T>` ID-mapping tables, if that section
+    /// parsed cleanly.
     ///
-    /// `None` means the prototype tables were not decoded: the settings
-    /// section that precedes them is decoded but the tables themselves are
-    /// not. Never a fabricated table.
-    pub prototype_mappings: Option<Vec<Vec<String>>>,
+    /// `None` means the tables were not decoded; never a fabricated list of
+    /// tables.
+    pub prototype_tables: Option<PrototypeTables>,
 }
 
 /// Errors that can occur during level.dat parsing.
@@ -1152,25 +1274,78 @@ pub fn parse_map_metadata(data: &[u8], offset: &mut usize) -> Result<MapMetadata
     })
 }
 
-/// Parses the 41 prototype ID mapping tables.
+/// Reads an unsigned little-endian integer of `width` bytes (1, 2 or 4).
+fn read_fixed_uint(data: &[u8], offset: &mut usize, width: u8) -> Result<u32, LevelDatError> {
+    match width {
+        1 => Ok(read_u8(data, offset)? as u32),
+        2 => Ok(read_u16(data, offset)? as u32),
+        4 => read_u32(data, offset),
+        w => Err(LevelDatError::InvalidFormat(format!(
+            "Unsupported prototype-table integer width: {}",
+            w
+        ))),
+    }
+}
+
+/// Parses the 42 `PrototypeList<T>` ID-mapping tables.
 ///
-/// These tables follow the settings section in the stream. They are NOT
-/// decoded in this crate (see [`parse_startup_settings`]); this function
-/// honestly returns an error rather than fabricating a table.
-pub fn parse_prototype_tables(data: &[u8], offset: &mut usize) -> Result<Vec<Vec<String>>, LevelDatError> {
-    let _ = (data, offset);
-    Err(LevelDatError::InvalidFormat(
-        "prototype ID mapping tables not yet decoded (settings section parses but tables not decoded)".to_string(),
-    ))
+/// These tables follow the map-metadata section in the stream (offset 5568
+/// in the fixture). Each table in [`PROTOTYPE_TABLE_LAYOUT`] has a fixed
+/// integer width `W` in {1 (u8), 2 (u16 LE), 4 (u32 LE)} and decodes as:
+///
+/// * `group_count`: `uint(W)`
+/// * for each group in `0..group_count`:
+///   * `group_name`: SpaceOptimized u32 length-prefixed string
+///   * `entry_count`: `uint(W)`
+///   * for each entry in `0..entry_count`:
+///     * `proto_name`: SpaceOptimized u32 length-prefixed string
+///     * `proto_id`: `uint(W)`
+///
+/// Every field is read sequentially via the advancing cursor. On success
+/// the cursor lands exactly on the first byte of the applied-migrations
+/// list that follows (offset 161651 in the fixture).
+pub fn parse_prototype_tables(
+    data: &[u8],
+    offset: &mut usize,
+) -> Result<PrototypeTables, LevelDatError> {
+    let mut tables = Vec::with_capacity(PROTOTYPE_TABLE_LAYOUT.len());
+    for &(table_name, width) in PROTOTYPE_TABLE_LAYOUT {
+        let group_count = read_fixed_uint(data, offset, width)?;
+        let mut groups = Vec::new();
+        for _ in 0..group_count {
+            let group_name = read_space_string(data, offset)?;
+            let entry_count = read_fixed_uint(data, offset, width)?;
+            let mut entries = Vec::new();
+            for _ in 0..entry_count {
+                let name = read_space_string(data, offset)?;
+                let id = read_fixed_uint(data, offset, width)?;
+                entries.push(PrototypeEntry { name, id });
+            }
+            groups.push(PrototypeGroup {
+                name: group_name,
+                entries,
+            });
+        }
+        tables.push(PrototypeTable {
+            table_name,
+            width_bytes: width,
+            groups,
+        });
+    }
+    Ok(PrototypeTables {
+        tables,
+        offset_after: *offset,
+    })
 }
 
 /// Parses the level.dat stream's lead section.
 ///
 /// Decodes the 10-byte frame, the scenario/base-mod strings and the mod
-/// table honestly, then advances the cursor past the startup settings
-/// table (the 56-entry PropertyTree Dictionary) so it lands on the 41
-/// PrototypeList tables that follow. The prototype tables themselves are
-/// not decoded, so `prototype_mappings` is `None`.
+/// table, then the startup settings table (the 56-entry PropertyTree
+/// Dictionary in the fixture), then the map-metadata section, and finally
+/// the 42 `PrototypeList<T>` ID-mapping tables. Each section is decoded
+/// structurally with the advancing cursor; a section that fails to parse
+/// degrades that field to `None` rather than fabricating data.
 pub fn parse_level_dat_content(data: &[u8]) -> Result<LevelDatContent, LevelDatError> {
     if data.is_empty() {
         return Err(LevelDatError::InvalidFormat("empty level stream".to_string()));
@@ -1183,9 +1358,17 @@ pub fn parse_level_dat_content(data: &[u8]) -> Result<LevelDatContent, LevelDatE
     // MapSettings, random generators and the trailing header) begins at the
     // byte right after the settings table. It is only decoded when the
     // settings table parsed cleanly, since its start offset depends on it.
+    let mut cursor = offset;
     let map_metadata = if settings.is_some() {
-        let mut cursor = offset;
         parse_map_metadata(data, &mut cursor).ok()
+    } else {
+        None
+    };
+    // The 42 PrototypeList<T> ID-mapping tables follow the map-metadata
+    // section (offset 5568 in the fixture) and end exactly on the
+    // applied-migrations list (offset 161651 in the fixture).
+    let prototype_tables = if map_metadata.is_some() {
+        parse_prototype_tables(data, &mut cursor).ok()
     } else {
         None
     };
@@ -1193,7 +1376,7 @@ pub fn parse_level_dat_content(data: &[u8]) -> Result<LevelDatContent, LevelDatE
         mods,
         settings,
         map_metadata,
-        prototype_mappings: None,
+        prototype_tables,
     })
 }
 
@@ -1397,17 +1580,166 @@ mod tests {
     }
 
     #[test]
-    fn test_prototype_tables_honest_error() {
-        let data = &[0u8; 64];
-        let mut offset = 0;
-        assert!(parse_prototype_tables(data, &mut offset).is_err());
-    }
-
-    #[test]
     fn test_prototype_tables_truncation() {
+        // An empty buffer is trivially rejected.
         let data: &[u8] = &[];
         let mut offset = 0;
         assert!(parse_prototype_tables(data, &mut offset).is_err());
+
+        // Eight zero bytes cover the group counts of only a few leading
+        // tables; the run must fail before all 42 tables complete (the
+        // all-zero counts need 72 bytes total).
+        let data8 = &[0u8; 8];
+        let mut offset8 = 0;
+        assert!(parse_prototype_tables(data8, &mut offset8).is_err());
+    }
+
+    /// Asserts the content values the bead verifies on both fixtures: the
+    /// ItemPrototype table is non-empty and contains `iron-plate` (ID 165),
+    /// FluidPrototype has 33 entries, EntityPrototype has 132 groups,
+    /// RecipePrototype has 805 entries and QualityPrototype has 6 entries.
+    fn assert_prototype_table_content(tables: &PrototypeTables) {
+        assert_eq!(tables.tables.len(), 42);
+        assert_eq!(tables.tables[0].table_name, "CustomInputPrototype");
+        assert_eq!(tables.tables[41].table_name, "CustomEventPrototype");
+
+        // ItemPrototype: 17 groups, non-empty, contains iron-plate (ID 165).
+        let items = tables
+            .table_named("ItemPrototype")
+            .expect("ItemPrototype table must be present");
+        assert_eq!(items.groups.len(), 17);
+        assert!(items.total_entries() > 0);
+        let iron = items
+            .find_by_id(165)
+            .expect("ItemPrototype ID 165 must resolve");
+        assert_eq!(iron.name, "iron-plate");
+        assert_eq!(
+            tables.resolve("ItemPrototype", 165),
+            Some("iron-plate".to_string())
+        );
+
+        // FluidPrototype: 33 entries total.
+        assert_eq!(
+            tables
+                .table_named("FluidPrototype")
+                .unwrap()
+                .total_entries(),
+            33
+        );
+
+        // EntityPrototype: 132 groups.
+        assert_eq!(
+            tables
+                .table_named("EntityPrototype")
+                .unwrap()
+                .groups
+                .len(),
+            132
+        );
+
+        // RecipePrototype: 805 entries total.
+        assert_eq!(
+            tables
+                .table_named("RecipePrototype")
+                .unwrap()
+                .total_entries(),
+            805
+        );
+
+        // QualityPrototype: 6 entries total.
+        assert_eq!(
+            tables
+                .table_named("QualityPrototype")
+                .unwrap()
+                .total_entries(),
+            6
+        );
+    }
+
+    #[test]
+    fn test_prototype_tables_factorio_save_lands_at_161651() {
+        let Some(data) = load_inflated_level_dat0() else {
+            eprintln!("fixture extraction missing; skipping");
+            return;
+        };
+
+        let mut offset = 0;
+        parse_header_and_mods(&data, &mut offset).unwrap();
+        parse_startup_settings(&data, &mut offset).unwrap();
+        let meta = parse_map_metadata(&data, &mut offset).unwrap();
+        assert_eq!(meta.offset_after, 5568);
+
+        let tables = parse_prototype_tables(&data, &mut offset).unwrap();
+
+        // Exact landing offset: the 42 tables end on 161651 and the next
+        // bytes are the applied-migrations list header
+        // `[12 04] "base" 0a "1.1.0.json" ...`.
+        assert_eq!(tables.offset_after, 161651);
+        assert_eq!(offset, 161651);
+        assert_eq!(&data[161651..161653], &[0x12, 0x04]);
+        assert_eq!(&data[161653..161657], b"base");
+        assert_eq!(data[161657], 0x0a);
+        assert_eq!(&data[161658..161668], b"1.1.0.json");
+
+        // The first table's group name decodes to the real fixture value.
+        assert_eq!(tables.tables[0].groups[0].name, "custom-input");
+
+        assert_prototype_table_content(&tables);
+    }
+
+    #[test]
+    fn test_prototype_tables_autosave1_lands_at_161651() {
+        let Some(data) = load_autosave1_level_dat0() else {
+            eprintln!("fixture missing; skipping");
+            return;
+        };
+
+        let mut offset = 0;
+        parse_header_and_mods(&data, &mut offset).unwrap();
+        parse_startup_settings(&data, &mut offset).unwrap();
+        let meta = parse_map_metadata(&data, &mut offset).unwrap();
+        assert_eq!(meta.offset_after, 5568);
+
+        let tables = parse_prototype_tables(&data, &mut offset).unwrap();
+
+        // Same exact landing offset on the second fixture.
+        assert_eq!(tables.offset_after, 161651);
+        assert_eq!(offset, 161651);
+        assert_eq!(&data[161651..161653], &[0x12, 0x04]);
+        assert_eq!(&data[161653..161657], b"base");
+        assert_eq!(data[161657], 0x0a);
+        assert_eq!(&data[161658..161668], b"1.1.0.json");
+
+        assert_prototype_table_content(&tables);
+    }
+
+    #[test]
+    fn test_prototype_tables_mutation_changes_output() {
+        let Some(data) = load_inflated_level_dat0() else {
+            eprintln!("fixture extraction missing; skipping");
+            return;
+        };
+
+        let mut offset = 5568;
+        let original = parse_prototype_tables(&data, &mut offset).unwrap();
+
+        // Flip the first byte of the first group name of the first table
+        // (the "custom-input" name at offset 5571). The parse must either
+        // fail or change the decoded output — never stay identical.
+        let mut mutated = data.clone();
+        mutated[5571] ^= 0x01;
+        let mut offset2 = 5568;
+        match parse_prototype_tables(&mutated, &mut offset2) {
+            Ok(t2) => {
+                assert_ne!(
+                    t2.tables[0].groups[0].name,
+                    original.tables[0].groups[0].name
+                );
+            }
+            Err(_) => {
+                // A structural rejection is also acceptable.
+            }
+        }
     }
 
     /// Loads and inflates the `level.dat0` member of `fixtures/_autosave1.zip`.
