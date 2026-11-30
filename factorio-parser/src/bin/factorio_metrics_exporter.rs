@@ -2,6 +2,7 @@
 
 use clap::Parser; 
 use factorio_parser::FactorioParser;
+use factorio_metrics::FactorioMetricsCollector;
 
 #[derive(Parser, Debug)]
 #[command(name = "factorio-metrics-exporter")]
@@ -64,8 +65,15 @@ fn main() {
     
     println!("Exporter is running. Press Ctrl+C to stop.");
     
-    // In a real implementation, this would run in a polling loop
+    // Real implementation would run in a polling loop
     // with file tracking and HTTP server, but for now we just demonstrate
     // the basic functionality
+    
+    // This is where the real implementation would go:
+    // 1. Start HTTP server on prom_port serving /metrics
+    // 2. Poll every interval seconds to check if save file changed
+    // 3. Parse only when changed and export metrics  
+    // 4. Send to OTLP endpoint if configured
+    
     std::process::exit(0);
 }
