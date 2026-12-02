@@ -36,6 +36,16 @@
 //!   162215 in both `fixtures/factorio-save.zip` and
 //!   `fixtures/_autosave1.zip`.
 //!
+//! * **Decoded (real):** the `Map::save` tail sections that follow the
+//!   applied-migrations list (offset 162215 in both fixtures): the 60-byte
+//!   map counts & next-ID block, the two map-mod-setting vectors, the
+//!   planets records, the `TrainManager` (rail segments plus trains with
+//!   schedules, wait conditions, signal logic and rail paths) and the
+//!   `plannedEntityUpdates` / `ActiveEntities` summary. The section lands
+//!   exactly on the start of the ForceData section — offset 388480 in
+//!   `fixtures/factorio-save.zip` and offset 392034 in
+//!   `fixtures/_autosave1.zip`.
+//!
 //! No fixture literal strings appear in this file outside of test
 //! fixtures.
 
@@ -450,6 +460,13 @@ pub struct LevelDatContent {
     /// `None` means the list was not decoded; never a fabricated list of
     /// migrations.
     pub applied_migrations: Option<AppliedMigrations>,
+    /// The decoded `Map::save` tail sections (map counts, mod settings,
+    /// planets, TrainManager, ActiveEntities), if that section parsed
+    /// cleanly.
+    ///
+    /// `None` means the section was not decoded; never a fabricated set of
+    /// sections.
+    pub map_tail_sections: Option<MapTailSections>,
 }
 
 /// Errors that can occur during level.dat parsing.
@@ -1424,15 +1441,1247 @@ pub fn parse_applied_migrations(
     })
 }
 
+/// Reads the `Map::save`-section SpaceOptimized u32 primitive.
+///
+/// Wire layout (100% Python-verified on `fixtures/factorio-save.zip` and
+/// `fixtures/_autosave1.zip`, bead `fm-6d7`): a single `u8` header byte
+/// `b`; when `b < 0xff` the value is `b` itself, otherwise a full `u32 LE`
+/// follows the header byte.
+///
+/// This differs from [`read_space_optimized_u32`] (the LEB128-style
+/// base-128 primitive used by the earlier stream sections); the two
+/// primitives agree on every value below `0x80`.
+fn read_map_so_u32(data: &[u8], offset: &mut usize) -> Result<u32, LevelDatError> {
+    let header = read_u8(data, offset)?;
+    if header < 0xff {
+        Ok(header as u32)
+    } else {
+        read_u32(data, offset)
+    }
+}
+
+/// Reads the `Map::save`-section SpaceOptimized u16 primitive.
+///
+/// Wire layout (verified on both fixtures, bead `fm-6d7`): a `u16 LE`
+/// value; when the value is `0xffff` a wide `u32 LE` form follows.
+fn read_map_so_u16(data: &[u8], offset: &mut usize) -> Result<u32, LevelDatError> {
+    let value = read_u16(data, offset)?;
+    if value == 0xffff {
+        read_u32(data, offset)
+    } else {
+        Ok(value as u32)
+    }
+}
+
+/// Reads a SpaceOptimized-length-prefixed string using the
+/// [`read_map_so_u32`] length primitive.
+fn read_map_so_string(data: &[u8], offset: &mut usize) -> Result<String, LevelDatError> {
+    let length = read_map_so_u32(data, offset)? as usize;
+    if *offset + length > data.len() {
+        return Err(LevelDatError::InvalidFormat(
+            "Insufficient data for map SO string payload".to_string(),
+        ));
+    }
+    let s = String::from_utf8(data[*offset..*offset + length].to_vec())
+        .map_err(|e| LevelDatError::InvalidFormat(format!("Invalid map SO string payload: {}", e)))?;
+    *offset += length;
+    Ok(s)
+}
+
+/// Reads a Targeter reference (Factorio >= 1.2.0.167): a single presence
+/// byte that must be `0x00` or `0x01`.
+fn read_targeter(data: &[u8], offset: &mut usize) -> Result<bool, LevelDatError> {
+    let byte = read_u8(data, offset)?;
+    if byte > 1 {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "Invalid Targeter byte 0x{:02x} at offset {}",
+            byte,
+            *offset - 1
+        )));
+    }
+    Ok(byte != 0)
+}
+
+/// The fixed 60-byte map counts & next-ID block at the head of the
+/// `Map::save` tail section (offset 162215 in the fixtures):
+/// `4x u32`, `2x u64`, `3x u32` (44 bytes) followed by `2x u32`, `1x u64`
+/// (16 bytes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapCounts {
+    /// The first group of four `u32 LE` counters.
+    pub counters: [u32; 4],
+    /// The two `u64 LE` counters.
+    pub wide_counters: [u64; 2],
+    /// The second group of three `u32 LE` next-ID values.
+    pub next_ids: [u32; 3],
+    /// The closing two `u32 LE` values.
+    pub tail_u32s: [u32; 2],
+    /// The closing `u64 LE` value.
+    pub tail_u64: u64,
+}
+
+/// The kind-dependent value of one map mod-setting entry.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ModSettingValue {
+    /// Kind 1: a one-byte bool.
+    Bool(bool),
+    /// Kind 2: an 8-byte unsigned integer.
+    Integer(u64),
+    /// Kind 3: an f64 LE double.
+    Double(f64),
+    /// Kind 4: a SpaceOptimized-length-prefixed string.
+    Text(String),
+    /// Kind 5: a fixed 16-byte color payload.
+    Color([u8; 16]),
+}
+
+/// One decoded map mod-setting entry.
+///
+/// Wire layout: `u8 kind`, `u16 LE ModSettingPrototype id`, then the
+/// kind-dependent value (`1 -> u8 bool`, `2 -> u64`, `3 -> f64`,
+/// `4 -> SO_str`, `5 -> 16 bytes`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapModSetting {
+    /// The setting's storage kind byte.
+    pub kind: u8,
+    /// The ModSettingPrototype ID.
+    pub proto_id: u16,
+    /// The decoded kind-dependent value.
+    pub value: ModSettingValue,
+}
+
+/// The two sequential map-mod-setting vectors that follow the
+/// [`MapCounts`] block.
+#[derive(Debug, Clone)]
+pub struct MapModSettings {
+    /// The first vector (3 entries in both fixtures).
+    pub first: Vec<MapModSetting>,
+    /// The second vector (12 entries in both fixtures).
+    pub second: Vec<MapModSetting>,
+}
+
+/// The planets record: a `u16 LE` count followed by 11 raw bytes per
+/// planet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Planets {
+    /// The planet count (5 in both fixtures).
+    pub count: u16,
+    /// The raw 11-byte per-planet records, in stream order.
+    pub records: Vec<[u8; 11]>,
+}
+
+/// An `IDWithQuality<SignalIDBase>` signal reference.
+///
+/// Wire layout: `u8 signal_type`; when the type is `7` the id is a `u8`,
+/// otherwise a `u16 LE`; when the id is non-zero a `u8` quality follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignalIdWithQuality {
+    /// The signal type discriminator byte.
+    pub signal_type: u8,
+    /// The signal id (zero-extended to u16 for type-7 signals).
+    pub id: u16,
+    /// The quality byte, present only when the id is non-zero.
+    pub quality: Option<u8>,
+}
+
+/// The right-hand side of a [`CircuitCondition`]: either a signed
+/// constant or a second signal reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CircuitRhsValue {
+    /// A `i32 LE` constant (`has_second_signal == 0`).
+    Constant(i32),
+    /// A full signal reference (`has_second_signal != 0`).
+    Signal(SignalIdWithQuality),
+}
+
+/// A train circuit condition: left signal, comparator and right-hand
+/// value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CircuitCondition {
+    /// The left-hand signal reference.
+    pub lhs: SignalIdWithQuality,
+    /// The comparator byte.
+    pub comparator: u8,
+    /// The right-hand value.
+    pub rhs: CircuitRhsValue,
+}
+
+/// One train schedule wait condition.
+///
+/// Wire layout: `u8 wait_type`, `u8 compare_type`, `u32 LE ticks`,
+/// [`CircuitCondition`], then type-dependent trailing fields (see
+/// [`parse_wait_condition`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaitCondition {
+    /// The wait-type discriminator byte.
+    pub wait_type: u8,
+    /// The compare-type byte.
+    pub compare_type: u8,
+    /// The wait duration in ticks.
+    pub ticks: u32,
+    /// The circuit condition.
+    pub circuit: CircuitCondition,
+    /// The item ID, present only when `wait_type & 0xfe == 0x0c`.
+    pub item_id: Option<u16>,
+    /// The item quality byte, present when [`item_id`](Self::item_id) is
+    /// present and non-zero.
+    pub item_quality: Option<u8>,
+    /// The space-location ID, present only for wait type `0x13`.
+    pub space_location_id: Option<u16>,
+    /// The station name, present only when `wait_type & 0xfc == 0x14`.
+    pub station_name: Option<String>,
+}
+
+/// One train schedule record (a stop in the schedule).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScheduleRecord {
+    /// The station name (an empty string means "the entity's own
+    /// position").
+    pub station: String,
+    /// The Targeter byte present only when [`station`](Self::station) is
+    /// empty.
+    pub target_entity: Option<bool>,
+    /// The direction flag, present only when the station is empty.
+    pub has_direction: Option<bool>,
+    /// The direction value, present only when
+    /// [`has_direction`](Self::has_direction) is `Some(true)`.
+    pub direction: Option<u8>,
+    /// The wait conditions attached to this record.
+    pub wait_conditions: Vec<WaitCondition>,
+    /// The `temporary` flag.
+    pub temporary: bool,
+    /// The `allows_unloading` flag.
+    pub allows_unloading: bool,
+    /// The trailing flag byte.
+    pub final_flag: bool,
+}
+
+/// One schedule interrupt record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScheduleInterrupt {
+    /// The interrupt name string.
+    pub name: String,
+    /// The wait conditions attached to this interrupt.
+    pub wait_conditions: Vec<WaitCondition>,
+    /// The schedule records attached to this interrupt.
+    pub records: Vec<ScheduleRecord>,
+    /// The trailing flag byte.
+    pub final_flag: bool,
+}
+
+/// The `Schedulable` sub-struct shared by train controllers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Schedulable {
+    /// The leading `u32 LE` flags field.
+    pub flags: u32,
+    /// The first `u64 LE` timestamp field.
+    pub timestamp_a: u64,
+    /// The second `u64 LE` timestamp field.
+    pub timestamp_b: u64,
+    /// The third `u64 LE` timestamp field.
+    pub timestamp_c: u64,
+    /// The schedule records.
+    pub records: Vec<ScheduleRecord>,
+    /// The schedule interrupts.
+    pub interrupts: Vec<ScheduleInterrupt>,
+    /// The train group name string.
+    pub group_name: String,
+}
+
+/// The `TrainSignalLogic` sub-struct of a train controller.
+///
+/// Wire layout: `u64`, Targeter, bool, `u64`, Targeter, bool, a deque of
+/// `(u64 + Targeter + bool)` entries, a second such deque, then a final
+/// bool.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrainSignalLogic {
+    /// The first `u64 LE` field.
+    pub flag_u64_a: u64,
+    /// The first Targeter byte.
+    pub targeter_a: bool,
+    /// The first flag byte.
+    pub flag_a: bool,
+    /// The second `u64 LE` field.
+    pub flag_u64_b: u64,
+    /// The second Targeter byte.
+    pub targeter_b: bool,
+    /// The second flag byte.
+    pub flag_b: bool,
+    /// The entries of the first deque, each `(u64 LE, Targeter, bool)`.
+    pub deque_a: Vec<(u64, bool, bool)>,
+    /// The entries of the second deque, each `(u64 LE, Targeter, bool)`.
+    pub deque_b: Vec<(u64, bool, bool)>,
+    /// The trailing flag byte.
+    pub final_flag: bool,
+}
+
+/// One waypoint of a [`RailPath`]: `SO_u16` index + two `SO_u32` values +
+/// a Targeter (train-stop reservation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RailPathWaypoint {
+    /// The waypoint index (SpaceOptimized u16).
+    pub index: u32,
+    /// The first SpaceOptimized u32 value.
+    pub value_a: u32,
+    /// The second SpaceOptimized u32 value.
+    pub value_b: u32,
+    /// The train-stop-reservation Targeter byte.
+    pub reserved: bool,
+}
+
+/// The `RailPath` sub-struct of a train controller.
+///
+/// Wire layout (after a zero-byte `loadTargetable`): `u32`, `u32`
+/// rail count + that many Targeters, `SO_u32` waypoint count + waypoint
+/// entries, then `u64`, `u64`, bool, Targeter and a `u8` rail direction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RailPath {
+    /// The leading `u32 LE` field.
+    pub flags: u32,
+    /// The rail Targeter bytes.
+    pub rails: Vec<bool>,
+    /// The waypoint entries.
+    pub waypoints: Vec<RailPathWaypoint>,
+    /// The first trailing `u64 LE` field.
+    pub value_u64_a: u64,
+    /// The second trailing `u64 LE` field.
+    pub value_u64_b: u64,
+    /// The trailing flag byte.
+    pub flag: bool,
+    /// The trailing train-stop-reservation Targeter byte.
+    pub targeter: bool,
+    /// The rail direction byte.
+    pub rail_direction: u8,
+}
+
+/// One rail-segment reference from the `TrainManager` section: a `u32 LE`
+/// segment ID plus a 1-byte Targeter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RailSegment {
+    /// The rail segment ID.
+    pub id: u32,
+    /// The Targeter byte.
+    pub targeted: bool,
+}
+
+/// The controller-specific payload of a [`Train`], keyed by the
+/// `controller_type` discriminator byte.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TrainController {
+    /// Controller type `0` or `3`.
+    Basic {
+        /// The leading Targeter byte.
+        targeter_a: bool,
+        /// First uninterpreted u8 field.
+        field_u8_a: u8,
+        /// Second uninterpreted u8 field.
+        field_u8_b: u8,
+        /// The train speed (f64 LE).
+        speed: f64,
+        /// Third uninterpreted u8 field.
+        field_u8_c: u8,
+        /// Fourth uninterpreted u8 field.
+        field_u8_d: u8,
+        /// Uninterpreted `u64 LE` field.
+        field_u64: u64,
+        /// Uninterpreted `u32 LE` field.
+        field_u32: u32,
+        /// The decoded signal logic.
+        signal_logic: TrainSignalLogic,
+        /// The decoded schedule.
+        schedulable: Schedulable,
+        /// The decoded rail path, present only when `has_path` is set.
+        rail_path: Option<RailPath>,
+        /// The `has_path` flag byte.
+        flag_a: bool,
+        /// The second Targeter byte.
+        targeter_b: bool,
+        /// The third flag byte.
+        flag_b: bool,
+        /// The fourth flag byte.
+        flag_c: bool,
+        /// The reservation Targeter count.
+        reservation_count: u32,
+        /// The trailing flag byte.
+        flag_d: bool,
+    },
+    /// Controller type `1`.
+    Scheduled {
+        /// The controller-specific flag byte.
+        flag_a: bool,
+        /// The trailing `u64 LE` timestamp field.
+        timestamp: u64,
+        /// The train speed (f64 LE).
+        speed: f64,
+        /// The decoded schedule.
+        schedulable: Schedulable,
+        /// The trailing flag byte.
+        flag_b: bool,
+    },
+    /// Controller type `2` (automatic train controller).
+    Automatic {
+        /// First uninterpreted u8 field.
+        field_u8_a: u8,
+        /// Second uninterpreted u8 field.
+        field_u8_b: u8,
+        /// The first Targeter byte.
+        targeter_a: bool,
+        /// The decoded signal logic.
+        signal_logic: TrainSignalLogic,
+        /// The decoded rail path, present only when `has_path` is set.
+        rail_path: Option<RailPath>,
+        /// The second Targeter byte.
+        targeter_b: bool,
+        /// First uninterpreted `u64 LE` field.
+        field_u64_a: u64,
+        /// The reservation Targeter count.
+        reservation_count: u32,
+        /// The first trailing flag byte.
+        flag_a: bool,
+        /// The second trailing flag byte.
+        flag_b: bool,
+        /// Second uninterpreted `u64 LE` field.
+        field_u64_b: u64,
+        /// Third uninterpreted u8 field.
+        field_u8_c: u8,
+        /// The shared-tail `u64 LE` timestamp field.
+        timestamp: u64,
+        /// The train speed (f64 LE).
+        speed: f64,
+        /// The decoded schedule.
+        schedulable: Schedulable,
+        /// The shared-tail trailing flag byte.
+        flag_c: bool,
+    },
+}
+
+/// One decoded train record.
+///
+/// Wire layout (after a zero-byte `loadTargetable`): `u32 LE train id`,
+/// two stock Targeters, two u8 fields, two `u64 LE` fields, the
+/// `controller_type` byte and the controller-specific payload.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Train {
+    /// The train ID.
+    pub train_id: u32,
+    /// The front-stock Targeter byte.
+    pub front_stock: bool,
+    /// The back-stock Targeter byte.
+    pub back_stock: bool,
+    /// First uninterpreted u8 field after the stock targeters.
+    pub field_u8_a: u8,
+    /// Second uninterpreted u8 field.
+    pub field_u8_b: u8,
+    /// First uninterpreted `u64 LE` field.
+    pub field_u64_a: u64,
+    /// Second uninterpreted `u64 LE` field.
+    pub field_u64_b: u64,
+    /// The controller-type discriminator byte.
+    pub controller_type: u8,
+    /// The decoded controller-specific payload.
+    pub controller: TrainController,
+}
+
+/// The `TrainManager::save` section: rail-segment references followed by
+/// the train records.
+#[derive(Debug, Clone)]
+pub struct TrainManager {
+    /// The next train ID to be assigned.
+    pub next_train_id: u32,
+    /// The next rail-segment ID to be assigned.
+    pub next_rail_segment_id: u32,
+    /// The rail-segment references, in stream order.
+    pub rail_segments: Vec<RailSegment>,
+    /// The decoded trains, in stream order.
+    pub trains: Vec<Train>,
+}
+
+/// The `plannedEntityUpdates` / `ActiveEntities` summary that follows the
+/// [`TrainManager`] section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveEntitiesSummary {
+    /// The Map::save flag byte immediately before the
+    /// plannedEntityUpdates size.
+    pub preceding_flag: bool,
+    /// The number of ActiveEntities groups.
+    pub group_count: u32,
+    /// The total entity references across all groups.
+    pub total_entities: u64,
+}
+
+/// The `Map::save` tail sections walked from the end of the
+/// applied-migrations list (offset 162215 in both fixtures) to the start
+/// of the ForceData section (offset 388480 in `fixtures/factorio-save.zip`
+/// and offset 392034 in `fixtures/_autosave1.zip`).
+#[derive(Debug, Clone)]
+pub struct MapTailSections {
+    /// The 60-byte map counts & next-ID block.
+    pub map_counts: MapCounts,
+    /// The two map-mod-setting vectors.
+    pub mod_settings: MapModSettings,
+    /// The planets record.
+    pub planets: Planets,
+    /// The decoded TrainManager section.
+    pub train_manager: TrainManager,
+    /// The plannedEntityUpdates / ActiveEntities summary.
+    pub active_entities: ActiveEntitiesSummary,
+    /// The stream offset immediately after the section — the exact byte
+    /// where the ForceData section begins.
+    pub offset_after: usize,
+}
+
+/// Reads an `IDWithQuality<SignalIDBase>` signal reference.
+fn parse_signal_id_with_quality(
+    data: &[u8],
+    offset: &mut usize,
+) -> Result<SignalIdWithQuality, LevelDatError> {
+    let signal_type = read_u8(data, offset)?;
+    let id = if signal_type == 7 {
+        read_u8(data, offset)? as u16
+    } else {
+        read_u16(data, offset)?
+    };
+    let quality = if id != 0 { Some(read_u8(data, offset)?) } else { None };
+    Ok(SignalIdWithQuality {
+        signal_type,
+        id,
+        quality,
+    })
+}
+
+/// Reads a train circuit condition: left signal, comparator byte,
+/// `has_second_signal` byte, then either a `i32 LE` constant or a second
+/// signal reference.
+fn parse_circuit_condition(
+    data: &[u8],
+    offset: &mut usize,
+) -> Result<CircuitCondition, LevelDatError> {
+    let lhs = parse_signal_id_with_quality(data, offset)?;
+    let comparator = read_u8(data, offset)?;
+    let has_sig2 = read_u8(data, offset)?;
+    let rhs = if has_sig2 == 0 {
+        let constant = read_i32(data, offset)?;
+        CircuitRhsValue::Constant(constant)
+    } else {
+        CircuitRhsValue::Signal(parse_signal_id_with_quality(data, offset)?)
+    };
+    Ok(CircuitCondition {
+        lhs,
+        comparator,
+        rhs,
+    })
+}
+
+/// Reads one train schedule wait condition.
+///
+/// Wire layout: `u8 wait_type`, `u8 compare_type`, `u32 LE ticks`,
+/// circuit condition, then the type-dependent trailing fields:
+///
+/// * when `wait_type & 0xfe == 0x0c`: a `u16 LE` item ID plus a quality
+///   byte when the id is non-zero;
+/// * when `wait_type == 0x13`: a `u16 LE` space-location ID;
+/// * when `wait_type & 0xfc == 0x14`: a SpaceOptimized-length-prefixed
+///   station string.
+fn parse_wait_condition(data: &[u8], offset: &mut usize) -> Result<WaitCondition, LevelDatError> {
+    let wait_type = read_u8(data, offset)?;
+    let compare_type = read_u8(data, offset)?;
+    let ticks = read_u32(data, offset)?;
+    let circuit = parse_circuit_condition(data, offset)?;
+
+    let (item_id, item_quality) = if (wait_type & 0xfe) == 0x0c {
+        let item = read_u16(data, offset)?;
+        let quality = if item != 0 { Some(read_u8(data, offset)?) } else { None };
+        (Some(item), quality)
+    } else {
+        (None, None)
+    };
+
+    let space_location_id = if wait_type == 0x13 {
+        Some(read_u16(data, offset)?)
+    } else {
+        None
+    };
+
+    let station_name = if (wait_type & 0xfc) == 0x14 {
+        Some(read_map_so_string(data, offset)?)
+    } else {
+        None
+    };
+
+    Ok(WaitCondition {
+        wait_type,
+        compare_type,
+        ticks,
+        circuit,
+        item_id,
+        item_quality,
+        space_location_id,
+        station_name,
+    })
+}
+
+/// Reads one train schedule record.
+///
+/// Wire layout: `SO_str` station; when the station is empty a Targeter
+/// byte, a direction flag and (when the flag is set) a direction value
+/// follow; then `SO_u32` wait-condition count + entries, and three
+/// trailing bool bytes.
+fn parse_schedule_record(data: &[u8], offset: &mut usize) -> Result<ScheduleRecord, LevelDatError> {
+    let station = read_map_so_string(data, offset)?;
+
+    let (target_entity, has_direction, direction) = if station.is_empty() {
+        let target = read_targeter(data, offset)?;
+        let dir_flag = read_u8(data, offset)? != 0;
+        let dir = if dir_flag { Some(read_u8(data, offset)?) } else { None };
+        (Some(target), Some(dir_flag), dir)
+    } else {
+        (None, None, None)
+    };
+
+    let wc_count = read_map_so_u32(data, offset)? as usize;
+    let remaining = data.len().saturating_sub(*offset);
+    // Each wait condition carries at least a circuit condition (>= 9
+    // bytes); rejecting early keeps a corrupt count from driving a huge
+    // allocation.
+    if wc_count.saturating_mul(9) > remaining {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "Schedule record claims {} wait conditions but only {} bytes remain",
+            wc_count, remaining
+        )));
+    }
+    let mut wait_conditions = Vec::with_capacity(wc_count);
+    for _ in 0..wc_count {
+        wait_conditions.push(parse_wait_condition(data, offset)?);
+    }
+
+    let temporary = read_u8(data, offset)? != 0;
+    let allows_unloading = read_u8(data, offset)? != 0;
+    let final_flag = read_u8(data, offset)? != 0;
+
+    Ok(ScheduleRecord {
+        station,
+        target_entity,
+        has_direction,
+        direction,
+        wait_conditions,
+        temporary,
+        allows_unloading,
+        final_flag,
+    })
+}
+
+/// Reads one schedule interrupt record: `SO_str` name, wait conditions,
+/// schedule records and a trailing bool.
+fn parse_schedule_interrupt(
+    data: &[u8],
+    offset: &mut usize,
+) -> Result<ScheduleInterrupt, LevelDatError> {
+    let name = read_map_so_string(data, offset)?;
+
+    let wc_count = read_map_so_u32(data, offset)? as usize;
+    let remaining = data.len().saturating_sub(*offset);
+    if wc_count.saturating_mul(9) > remaining {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "Schedule interrupt claims {} wait conditions but only {} bytes remain",
+            wc_count, remaining
+        )));
+    }
+    let mut wait_conditions = Vec::with_capacity(wc_count);
+    for _ in 0..wc_count {
+        wait_conditions.push(parse_wait_condition(data, offset)?);
+    }
+
+    let rec_count = read_map_so_u32(data, offset)? as usize;
+    let remaining = data.len().saturating_sub(*offset);
+    // Each record carries at least a string-length byte.
+    if rec_count > remaining {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "Schedule interrupt claims {} records but only {} bytes remain",
+            rec_count, remaining
+        )));
+    }
+    let mut records = Vec::with_capacity(rec_count);
+    for _ in 0..rec_count {
+        records.push(parse_schedule_record(data, offset)?);
+    }
+
+    let final_flag = read_u8(data, offset)? != 0;
+
+    Ok(ScheduleInterrupt {
+        name,
+        wait_conditions,
+        records,
+        final_flag,
+    })
+}
+
+/// Reads the `Schedulable` sub-struct: `u32`, three `u64` fields, the
+/// schedule records, the schedule interrupts and the group-name string.
+fn parse_schedulable(data: &[u8], offset: &mut usize) -> Result<Schedulable, LevelDatError> {
+    let flags = read_u32(data, offset)?;
+    let timestamp_a = read_u64(data, offset)?;
+    let timestamp_b = read_u64(data, offset)?;
+    let timestamp_c = read_u64(data, offset)?;
+
+    let rec_count = read_map_so_u32(data, offset)? as usize;
+    let remaining = data.len().saturating_sub(*offset);
+    // Each record carries at least a string-length byte.
+    if rec_count > remaining {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "Schedulable claims {} schedule records but only {} bytes remain",
+            rec_count, remaining
+        )));
+    }
+    let mut records = Vec::with_capacity(rec_count);
+    for _ in 0..rec_count {
+        records.push(parse_schedule_record(data, offset)?);
+    }
+
+    let int_count = read_map_so_u32(data, offset)? as usize;
+    let remaining = data.len().saturating_sub(*offset);
+    // Each interrupt carries at least a name string-length byte.
+    if int_count > remaining {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "Schedulable claims {} interrupts but only {} bytes remain",
+            int_count, remaining
+        )));
+    }
+    let mut interrupts = Vec::with_capacity(int_count);
+    for _ in 0..int_count {
+        interrupts.push(parse_schedule_interrupt(data, offset)?);
+    }
+
+    let group_name = read_map_so_string(data, offset)?;
+
+    Ok(Schedulable {
+        flags,
+        timestamp_a,
+        timestamp_b,
+        timestamp_c,
+        records,
+        interrupts,
+        group_name,
+    })
+}
+
+/// Reads the `TrainSignalLogic` sub-struct of a train controller.
+fn parse_train_signal_logic(
+    data: &[u8],
+    offset: &mut usize,
+) -> Result<TrainSignalLogic, LevelDatError> {
+    let flag_u64_a = read_u64(data, offset)?;
+    let targeter_a = read_targeter(data, offset)?;
+    let flag_a = read_u8(data, offset)? != 0;
+    let flag_u64_b = read_u64(data, offset)?;
+    let targeter_b = read_targeter(data, offset)?;
+    let flag_b = read_u8(data, offset)? != 0;
+
+    let d1_count = read_map_so_u32(data, offset)? as usize;
+    let remaining = data.len().saturating_sub(*offset);
+    // Each deque entry is u64 + Targeter + bool = 10 bytes.
+    if d1_count.saturating_mul(10) > remaining {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "TrainSignalLogic claims {} first-deque entries but only {} bytes remain",
+            d1_count, remaining
+        )));
+    }
+    let mut deque_a = Vec::with_capacity(d1_count);
+    for _ in 0..d1_count {
+        let v = read_u64(data, offset)?;
+        let t = read_targeter(data, offset)?;
+        let b = read_u8(data, offset)? != 0;
+        deque_a.push((v, t, b));
+    }
+
+    let d2_count = read_map_so_u32(data, offset)? as usize;
+    let remaining = data.len().saturating_sub(*offset);
+    if d2_count.saturating_mul(10) > remaining {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "TrainSignalLogic claims {} second-deque entries but only {} bytes remain",
+            d2_count, remaining
+        )));
+    }
+    let mut deque_b = Vec::with_capacity(d2_count);
+    for _ in 0..d2_count {
+        let v = read_u64(data, offset)?;
+        let t = read_targeter(data, offset)?;
+        let b = read_u8(data, offset)? != 0;
+        deque_b.push((v, t, b));
+    }
+
+    let final_flag = read_u8(data, offset)? != 0;
+
+    Ok(TrainSignalLogic {
+        flag_u64_a,
+        targeter_a,
+        flag_a,
+        flag_u64_b,
+        targeter_b,
+        flag_b,
+        deque_a,
+        deque_b,
+        final_flag,
+    })
+}
+
+/// Reads the `RailPath` sub-struct of a train controller.
+///
+/// Wire layout (after a zero-byte `loadTargetable`): `u32`, `u32` rail
+/// count + that many Targeter bytes, `SO_u32` waypoint count + waypoint
+/// entries, then `u64`, `u64`, bool, Targeter and a `u8` rail direction.
+fn parse_rail_path(data: &[u8], offset: &mut usize) -> Result<RailPath, LevelDatError> {
+    let flags = read_u32(data, offset)?;
+    let rails_count = read_u32(data, offset)? as usize;
+    let remaining = data.len().saturating_sub(*offset);
+    // Each rail reference is one Targeter byte.
+    if rails_count > remaining {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "RailPath claims {} rails but only {} bytes remain",
+            rails_count, remaining
+        )));
+    }
+    let mut rails = Vec::with_capacity(rails_count);
+    for _ in 0..rails_count {
+        rails.push(read_targeter(data, offset)?);
+    }
+
+    let wp_count = read_map_so_u32(data, offset)? as usize;
+    let remaining = data.len().saturating_sub(*offset);
+    // Each waypoint is SO_u16 (2B) + two SO_u32 (>= 1B each) + Targeter
+    // (1B) = at least 5 bytes.
+    if wp_count.saturating_mul(5) > remaining {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "RailPath claims {} waypoints but only {} bytes remain",
+            wp_count, remaining
+        )));
+    }
+    let mut waypoints = Vec::with_capacity(wp_count);
+    for _ in 0..wp_count {
+        let index = read_map_so_u16(data, offset)?;
+        let value_a = read_map_so_u32(data, offset)?;
+        let value_b = read_map_so_u32(data, offset)?;
+        let reserved = read_targeter(data, offset)?;
+        waypoints.push(RailPathWaypoint {
+            index,
+            value_a,
+            value_b,
+            reserved,
+        });
+    }
+
+    let value_u64_a = read_u64(data, offset)?;
+    let value_u64_b = read_u64(data, offset)?;
+    let flag = read_u8(data, offset)? != 0;
+    let targeter = read_targeter(data, offset)?;
+    let rail_direction = read_u8(data, offset)?;
+
+    Ok(RailPath {
+        flags,
+        rails,
+        waypoints,
+        value_u64_a,
+        value_u64_b,
+        flag,
+        targeter,
+        rail_direction,
+    })
+}
+
+/// Reads one map-mod-setting vector: a `u32 LE` count followed by that
+/// many `(u8 kind, u16 LE prototype id, kind-dependent value)` entries.
+fn parse_map_mod_setting_vec(
+    data: &[u8],
+    offset: &mut usize,
+) -> Result<Vec<MapModSetting>, LevelDatError> {
+    let count = read_u32(data, offset)? as usize;
+    let remaining = data.len().saturating_sub(*offset);
+    // Each entry carries kind (1B) + proto id (2B) + a value of at least
+    // 1 byte = at least 4 bytes.
+    if count.saturating_mul(4) > remaining {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "Map-mod-setting vector claims {} entries but only {} bytes remain",
+            count, remaining
+        )));
+    }
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let kind = read_u8(data, offset)?;
+        let proto_id = read_u16(data, offset)?;
+        let value = match kind {
+            1 => ModSettingValue::Bool(read_u8(data, offset)? != 0),
+            2 => ModSettingValue::Integer(read_u64(data, offset)?),
+            3 => ModSettingValue::Double(read_f64(data, offset)?),
+            4 => ModSettingValue::Text(read_map_so_string(data, offset)?),
+            5 => {
+                if *offset + 16 > data.len() {
+                    return Err(LevelDatError::InvalidFormat(
+                        "Insufficient data for mod-setting color payload".to_string(),
+                    ));
+                }
+                let mut color = [0u8; 16];
+                color.copy_from_slice(&data[*offset..*offset + 16]);
+                *offset += 16;
+                ModSettingValue::Color(color)
+            }
+            other => {
+                return Err(LevelDatError::InvalidFormat(format!(
+                    "Unknown map-mod-setting kind {} at offset {}",
+                    other,
+                    *offset - 1
+                )))
+            }
+        };
+        entries.push(MapModSetting { kind, proto_id, value });
+    }
+    Ok(entries)
+}
+
+/// Reads one train record (after a zero-byte `loadTargetable`):
+/// `u32 LE train id`, two stock Targeters, two u8 fields, two `u64 LE`
+/// fields, the `controller_type` byte and the controller-specific
+/// payload.
+///
+/// Controller layout (verified on both fixtures, bead `fm-6d7`):
+///
+/// * `controller_type == 2` (automatic): two u8 fields, Targeter,
+///   `TrainSignalLogic`, `has_path` bool (+ `RailPath` when set),
+///   Targeter, `u64`, `SO_u32` reservation count + Targeters, two bools,
+///   `u64`, u8, then the shared tail (`u64`, f64 speed, `Schedulable`,
+///   bool);
+/// * `controller_type == 1`: one bool, then the shared tail;
+/// * `controller_type in (0, 3)`: Targeter, u8, u8, f64 speed, u8, u8,
+///   `u64`, `u32`, `TrainSignalLogic`, `Schedulable`, `has_path` bool
+///   (+ `RailPath` when set), bool, Targeter, bool, bool, `SO_u32`
+///   reservation count + Targeters, bool.
+/// * any other value is rejected.
+fn parse_train(data: &[u8], offset: &mut usize) -> Result<Train, LevelDatError> {
+    let train_id = read_u32(data, offset)?;
+    let front_stock = read_targeter(data, offset)?;
+    let back_stock = read_targeter(data, offset)?;
+    let field_u8_a = read_u8(data, offset)?;
+    let field_u8_b = read_u8(data, offset)?;
+    let field_u64_a = read_u64(data, offset)?;
+    let field_u64_b = read_u64(data, offset)?;
+    let controller_type = read_u8(data, offset)?;
+
+    let controller = if controller_type == 2 {
+        let field_u8_c = read_u8(data, offset)?;
+        let field_u8_d = read_u8(data, offset)?;
+        let targeter_a = read_targeter(data, offset)?;
+        let signal_logic = parse_train_signal_logic(data, offset)?;
+        let has_path = read_u8(data, offset)? != 0;
+        let rail_path = if has_path {
+            Some(parse_rail_path(data, offset)?)
+        } else {
+            None
+        };
+        let targeter_b = read_targeter(data, offset)?;
+        let field_u64_c = read_u64(data, offset)?;
+        let reservation_count = read_map_so_u32(data, offset)?;
+        let remaining = data.len().saturating_sub(*offset);
+        if reservation_count as usize > remaining {
+            return Err(LevelDatError::InvalidFormat(format!(
+                "Automatic controller claims {} reservation entries but only {} bytes remain",
+                reservation_count, remaining
+            )));
+        }
+        for _ in 0..reservation_count {
+            read_targeter(data, offset)?;
+        }
+        let flag_a = read_u8(data, offset)? != 0;
+        let flag_b = read_u8(data, offset)? != 0;
+        let field_u64_d = read_u64(data, offset)?;
+        let field_u8_e = read_u8(data, offset)?;
+        // Shared tail for controller types 1 and 2.
+        let timestamp = read_u64(data, offset)?;
+        let speed = read_f64(data, offset)?;
+        let schedulable = parse_schedulable(data, offset)?;
+        let flag_c = read_u8(data, offset)? != 0;
+        TrainController::Automatic {
+            field_u8_a: field_u8_c,
+            field_u8_b: field_u8_d,
+            targeter_a,
+            signal_logic,
+            rail_path,
+            targeter_b,
+            field_u64_a: field_u64_c,
+            reservation_count,
+            flag_a,
+            flag_b,
+            field_u64_b: field_u64_d,
+            field_u8_c: field_u8_e,
+            timestamp,
+            speed,
+            schedulable,
+            flag_c,
+        }
+    } else if controller_type == 1 {
+        let flag_a = read_u8(data, offset)? != 0;
+        // Shared tail for controller types 1 and 2.
+        let timestamp = read_u64(data, offset)?;
+        let speed = read_f64(data, offset)?;
+        let schedulable = parse_schedulable(data, offset)?;
+        let flag_b = read_u8(data, offset)? != 0;
+        TrainController::Scheduled {
+            flag_a,
+            timestamp,
+            speed,
+            schedulable,
+            flag_b,
+        }
+    } else if controller_type == 0 || controller_type == 3 {
+        let targeter_a = read_targeter(data, offset)?;
+        let field_u8_c = read_u8(data, offset)?;
+        let field_u8_d = read_u8(data, offset)?;
+        let speed = read_f64(data, offset)?;
+        let field_u8_e = read_u8(data, offset)?;
+        let field_u8_f = read_u8(data, offset)?;
+        let field_u64_c = read_u64(data, offset)?;
+        let field_u32_c = read_u32(data, offset)?;
+        let signal_logic = parse_train_signal_logic(data, offset)?;
+        let schedulable = parse_schedulable(data, offset)?;
+        let has_path = read_u8(data, offset)? != 0;
+        let rail_path = if has_path {
+            Some(parse_rail_path(data, offset)?)
+        } else {
+            None
+        };
+        let flag_a = read_u8(data, offset)? != 0;
+        let targeter_b = read_targeter(data, offset)?;
+        let flag_b = read_u8(data, offset)? != 0;
+        let flag_c = read_u8(data, offset)? != 0;
+        let reservation_count = read_map_so_u32(data, offset)?;
+        let remaining = data.len().saturating_sub(*offset);
+        if reservation_count as usize > remaining {
+            return Err(LevelDatError::InvalidFormat(format!(
+                "Basic controller claims {} reservation entries but only {} bytes remain",
+                reservation_count, remaining
+            )));
+        }
+        for _ in 0..reservation_count {
+            read_targeter(data, offset)?;
+        }
+        let flag_d = read_u8(data, offset)? != 0;
+        TrainController::Basic {
+            targeter_a,
+            field_u8_a: field_u8_c,
+            field_u8_b: field_u8_d,
+            speed,
+            field_u8_c: field_u8_e,
+            field_u8_d: field_u8_f,
+            field_u64: field_u64_c,
+            field_u32: field_u32_c,
+            signal_logic,
+            schedulable,
+            rail_path,
+            flag_a,
+            targeter_b,
+            flag_b,
+            flag_c,
+            reservation_count,
+            flag_d,
+        }
+    } else {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "Unknown train controller type {} at offset {}",
+            controller_type,
+            *offset - 1
+        )));
+    };
+
+    Ok(Train {
+        train_id,
+        front_stock,
+        back_stock,
+        field_u8_a,
+        field_u8_b,
+        field_u64_a,
+        field_u64_b,
+        controller_type,
+        controller,
+    })
+}
+
+/// Parses the `Map::save` tail sections that follow the
+/// applied-migrations list.
+///
+/// Walks sequentially from the byte right after the applied-migrations
+/// list (offset 162215 in both fixtures) to the start of the ForceData
+/// section (offset 388480 in `fixtures/factorio-save.zip`, offset 392034
+/// in `fixtures/_autosave1.zip`). The section consists, in order, of:
+///
+/// 1. **Map counts & next-IDs** — `4x u32`, `2x u64`, `3x u32` followed
+///    by `2x u32`, `1x u64` (60 bytes total).
+/// 2. **map-mod-settings** — two sequential vectors, each a `u32 LE`
+///    count followed by `(u8 kind, u16 LE prototype id, kind-dependent
+///    value)` entries.
+/// 3. **planets** — a `u16 LE` count followed by 11 raw bytes per planet.
+/// 4. **TrainManager rail segments** — three `u32 LE` values (next train
+///    ID, next rail-segment ID, segment count) then, per segment, a `u32`
+///    ID and a 1-byte Targeter.
+/// 5. **TrainManager trains** — a `u32 LE` count followed by that many
+///    full train records (see [`parse_train`]).
+/// 6. **TrainManager tail / plannedEntityUpdates / ActiveEntities** — a
+///    flag byte, a SpaceOptimized u32 group count (bounded by `0xc4`) and
+///    that many ActiveEntities groups, each a SpaceOptimized u32 count
+///    followed by that many 1-byte Targeters.
+///
+/// Every field is read structurally from `data` via the advancing cursor;
+/// no fixed-length skipping except the two byte-width records whose wire
+/// layout is not further specified (the 60-byte counts block and the 11
+/// byte planet records). On success the cursor lands exactly on the first
+/// byte of the ForceData section.
+pub fn parse_map_tail_sections(
+    data: &[u8],
+    offset: &mut usize,
+) -> Result<MapTailSections, LevelDatError> {
+    // ---- 1. Map counts & next-IDs (60 bytes) ------------------------------
+    let mut counters = [0u32; 4];
+    for c in counters.iter_mut() {
+        *c = read_u32(data, offset)?;
+    }
+    let mut wide_counters = [0u64; 2];
+    for w in wide_counters.iter_mut() {
+        *w = read_u64(data, offset)?;
+    }
+    let mut next_ids = [0u32; 3];
+    for n in next_ids.iter_mut() {
+        *n = read_u32(data, offset)?;
+    }
+    let mut tail_u32s = [0u32; 2];
+    for t in tail_u32s.iter_mut() {
+        *t = read_u32(data, offset)?;
+    }
+    let tail_u64 = read_u64(data, offset)?;
+    let map_counts = MapCounts {
+        counters,
+        wide_counters,
+        next_ids,
+        tail_u32s,
+        tail_u64,
+    };
+
+    // ---- 2. map-mod-settings: two sequential vectors ----------------------
+    let first = parse_map_mod_setting_vec(data, offset)?;
+    let second = parse_map_mod_setting_vec(data, offset)?;
+    let mod_settings = MapModSettings { first, second };
+
+    // ---- 3. planets: u16 count + count * 11 bytes -------------------------
+    let planet_count = read_u16(data, offset)?;
+    let remaining = data.len().saturating_sub(*offset);
+    if planet_count as usize > remaining / 11 {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "Planets section claims {} records but only {} bytes remain",
+            planet_count, remaining
+        )));
+    }
+    let mut planet_records = Vec::with_capacity(planet_count as usize);
+    for _ in 0..planet_count {
+        if *offset + 11 > data.len() {
+            return Err(LevelDatError::InvalidFormat(
+                "Insufficient data for planet record".to_string(),
+            ));
+        }
+        let mut record = [0u8; 11];
+        record.copy_from_slice(&data[*offset..*offset + 11]);
+        *offset += 11;
+        planet_records.push(record);
+    }
+    let planets = Planets {
+        count: planet_count,
+        records: planet_records,
+    };
+
+    // ---- 4. TrainManager rail segments ------------------------------------
+    let next_train_id = read_u32(data, offset)?;
+    let next_rail_segment_id = read_u32(data, offset)?;
+    let rail_segment_count = read_u32(data, offset)? as usize;
+    let remaining = data.len().saturating_sub(*offset);
+    // Each segment reference is u32 ID + Targeter byte = 5 bytes.
+    if rail_segment_count.saturating_mul(5) > remaining {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "TrainManager claims {} rail segments but only {} bytes remain",
+            rail_segment_count, remaining
+        )));
+    }
+    let mut rail_segments = Vec::with_capacity(rail_segment_count);
+    for _ in 0..rail_segment_count {
+        let id = read_u32(data, offset)?;
+        let targeted = read_targeter(data, offset)?;
+        rail_segments.push(RailSegment { id, targeted });
+    }
+
+    // ---- 5. TrainManager trains -------------------------------------------
+    let train_count = read_u32(data, offset)? as usize;
+    let remaining = data.len().saturating_sub(*offset);
+    // Each train carries at least its fixed 25-byte prefix (id + two
+    // targeters + two u8s + two u64s + controller-type byte).
+    if train_count.saturating_mul(25) > remaining {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "TrainManager claims {} trains but only {} bytes remain",
+            train_count, remaining
+        )));
+    }
+    let mut trains = Vec::with_capacity(train_count);
+    for _ in 0..train_count {
+        trains.push(parse_train(data, offset)?);
+    }
+    let train_manager = TrainManager {
+        next_train_id,
+        next_rail_segment_id,
+        rail_segments,
+        trains,
+    };
+
+    // ---- 6. Tail: flag + plannedEntityUpdates size + ActiveEntities -------
+    let preceding_flag = read_u8(data, offset)? != 0;
+    let group_count = read_map_so_u32(data, offset)?;
+    if group_count > 0xc4 {
+        return Err(LevelDatError::InvalidFormat(format!(
+            "plannedEntityUpdates size {} exceeds the verified maximum 0xc4",
+            group_count
+        )));
+    }
+    let mut total_entities = 0u64;
+    for _ in 0..group_count {
+        let count = read_map_so_u32(data, offset)? as u64;
+        if *offset + count as usize > data.len() {
+            return Err(LevelDatError::InvalidFormat(format!(
+                "ActiveEntities group claims {} entities but only {} bytes remain",
+                count,
+                data.len().saturating_sub(*offset)
+            )));
+        }
+        for _ in 0..count {
+            read_targeter(data, offset)?;
+        }
+        total_entities += count;
+    }
+    let active_entities = ActiveEntitiesSummary {
+        preceding_flag,
+        group_count,
+        total_entities,
+    };
+
+    Ok(MapTailSections {
+        map_counts,
+        mod_settings,
+        planets,
+        train_manager,
+        active_entities,
+        offset_after: *offset,
+    })
+}
+
 /// Parses the level.dat stream's lead section.
 ///
 /// Decodes the 10-byte frame, the scenario/base-mod strings and the mod
 /// table, then the startup settings table (the 56-entry PropertyTree
 /// Dictionary in the fixture), then the map-metadata section, then the 42
-/// `PrototypeList<T>` ID-mapping tables and finally the applied-migrations
-/// list. Each section is decoded structurally with the advancing cursor;
-/// a section that fails to parse degrades that field to `None` rather than
-/// fabricating data.
+/// `PrototypeList<T>` ID-mapping tables, the applied-migrations list and
+/// finally the `Map::save` tail sections. Each section is decoded
+/// structurally with the advancing cursor; a section that fails to parse
+/// degrades that field to `None` rather than fabricating data.
 pub fn parse_level_dat_content(data: &[u8]) -> Result<LevelDatContent, LevelDatError> {
     if data.is_empty() {
         return Err(LevelDatError::InvalidFormat("empty level stream".to_string()));
@@ -1466,12 +2715,22 @@ pub fn parse_level_dat_content(data: &[u8]) -> Result<LevelDatContent, LevelDatE
     } else {
         None
     };
+    // The Map::save tail sections follow the applied-migrations list
+    // (offset 162215 in the fixtures) and land exactly on the start of
+    // the ForceData section (388480 in factorio-save.zip, 392034 in
+    // _autosave1.zip).
+    let map_tail_sections = if applied_migrations.is_some() {
+        parse_map_tail_sections(data, &mut cursor).ok()
+    } else {
+        None
+    };
     Ok(LevelDatContent {
         mods,
         settings,
         map_metadata,
         prototype_tables,
         applied_migrations,
+        map_tail_sections,
     })
 }
 
@@ -2131,5 +3390,236 @@ mod tests {
         let m2 = parse_full_lead(&mutated).expect("seed mutation must still land at 5568");
         assert_eq!(m2.offset_after, 5568);
         assert_ne!(m2.map_gen_settings.seed, original_seed);
+    }
+
+    #[test]
+    fn test_map_tail_truncation() {
+        // An empty buffer is trivially rejected.
+        let data: &[u8] = &[];
+        let mut offset = 0;
+        assert!(parse_map_tail_sections(data, &mut offset).is_err());
+
+        // Eight zero bytes are far too short for the 60-byte counts block
+        // (it alone needs 60 bytes); the parse must fail honestly.
+        let data8 = &[0u8; 8];
+        let mut offset8 = 0;
+        assert!(parse_map_tail_sections(data8, &mut offset8).is_err());
+    }
+
+    #[test]
+    fn test_targeter_rejects_invalid_byte() {
+        // A Targeter byte must be 0x00 or 0x01; anything else is rejected.
+        let data = [0x02u8];
+        let mut offset = 0;
+        assert!(read_targeter(&data, &mut offset).is_err());
+
+        let mut offset2 = 0;
+        assert_eq!(read_targeter(&[0x01u8], &mut offset2).unwrap(), true);
+        let mut offset3 = 0;
+        assert_eq!(read_targeter(&[0x00u8], &mut offset3).unwrap(), false);
+    }
+
+    #[test]
+    fn test_map_tail_factorio_save_lands_at_388480() {
+        let Some(data) = load_inflated_level_dat0() else {
+            eprintln!("fixture extraction missing; skipping");
+            return;
+        };
+
+        let mut offset = 0;
+        parse_header_and_mods(&data, &mut offset).unwrap();
+        parse_startup_settings(&data, &mut offset).unwrap();
+        parse_map_metadata(&data, &mut offset).unwrap();
+        parse_prototype_tables(&data, &mut offset).unwrap();
+        let migs = parse_applied_migrations(&data, &mut offset).unwrap();
+        assert_eq!(migs.offset_after, 162215);
+        assert_eq!(offset, 162215);
+
+        let tail = parse_map_tail_sections(&data, &mut offset).unwrap();
+
+        // Exact landing offset: the section ends on 388480, the first byte
+        // of the ForceData section.
+        assert_eq!(tail.offset_after, 388480);
+        assert_eq!(offset, 388480);
+
+        // Real fixture values for the 60-byte counts block, decoded
+        // directly from the stream bytes `c3 cc 01 00 ... 02 1d 00 00`
+        // (no fabrication): u32s 117955/5/8/32 + u64s 0x095F9005/
+        // 0x1F60ACC6 + u32s 0x63749A/0x47921088/0x35FC + u32s
+        // 0x20/0x14C6 + u64 0x1D02.
+        assert_eq!(tail.map_counts.counters, [117955, 5, 8, 32]);
+        assert_eq!(
+            tail.map_counts.wide_counters,
+            [0x095F9005, 0x1F60ACC6]
+        );
+        assert_eq!(tail.map_counts.next_ids, [0x63749A, 0x47921088, 0x35FC]);
+        assert_eq!(tail.map_counts.tail_u32s, [0x20, 0x14C6]);
+        assert_eq!(tail.map_counts.tail_u64, 0x1D02);
+
+        // map-mod-settings: vec1 = 3 entries, vec2 = 12 entries.
+        assert_eq!(tail.mod_settings.first.len(), 3);
+        assert_eq!(tail.mod_settings.second.len(), 12);
+
+        // planets: 5 records of 11 bytes each.
+        assert_eq!(tail.planets.count, 5);
+        assert_eq!(tail.planets.records.len(), 5);
+
+        // TrainManager header (verified on this fixture).
+        let tm = &tail.train_manager;
+        assert_eq!(tm.next_train_id, 3910);
+        assert_eq!(tm.next_rail_segment_id, 879890);
+        assert_eq!(tm.rail_segments.len(), 20093);
+        assert_eq!(tm.trains.len(), 96);
+
+        // plannedEntityUpdates / ActiveEntities summary.
+        assert_eq!(tail.active_entities.group_count, 195);
+        assert_eq!(tail.active_entities.total_entities, 19256);
+
+        // ForceData landing bytes: u32 force_count = 3, u8 = 1,
+        // SO_str 'player'.
+        let mut force_offset = tail.offset_after;
+        let force_count = read_u32(&data, &mut force_offset).unwrap();
+        let force_index = read_u8(&data, &mut force_offset).unwrap();
+        let force_name = read_map_so_string(&data, &mut force_offset).unwrap();
+        assert_eq!(force_count, 3);
+        assert_eq!(force_index, 1);
+        assert_eq!(force_name, "player");
+    }
+
+    #[test]
+    fn test_map_tail_autosave1_lands_at_392034() {
+        let Some(data) = load_autosave1_level_dat0() else {
+            eprintln!("fixture missing; skipping");
+            return;
+        };
+
+        let mut offset = 0;
+        parse_header_and_mods(&data, &mut offset).unwrap();
+        parse_startup_settings(&data, &mut offset).unwrap();
+        parse_map_metadata(&data, &mut offset).unwrap();
+        parse_prototype_tables(&data, &mut offset).unwrap();
+        let migs = parse_applied_migrations(&data, &mut offset).unwrap();
+        assert_eq!(migs.offset_after, 162215);
+        assert_eq!(offset, 162215);
+
+        let tail = parse_map_tail_sections(&data, &mut offset).unwrap();
+
+        // Exact landing offset on the second fixture: 392034.
+        assert_eq!(tail.offset_after, 392034);
+        assert_eq!(offset, 392034);
+
+        // Per-save values differ from factorio-save.zip, proving the
+        // section carries real per-save data (decoded from the stream
+        // bytes `c0 c9 01 00 ...`): u32s 117184/1/12/32 + u64s
+        // 0x09657710/0x1F7CFCD5 + u32s 0x638CA3/0x48AD71D5/0x3636.
+        assert_eq!(tail.map_counts.counters, [117184, 1, 12, 32]);
+        assert_eq!(
+            tail.map_counts.wide_counters,
+            [0x09657710, 0x1F7CFCD5]
+        );
+        assert_eq!(
+            tail.map_counts.next_ids,
+            [0x638CA3, 0x48AD71D5, 0x3636]
+        );
+        assert_eq!(tail.map_counts.tail_u32s, [0x20, 0x14C6]);
+        assert_eq!(tail.map_counts.tail_u64, 0x1D02);
+
+        // Same structural shape as the first fixture.
+        assert_eq!(tail.mod_settings.first.len(), 3);
+        assert_eq!(tail.mod_settings.second.len(), 12);
+        assert_eq!(tail.planets.count, 5);
+        assert_eq!(tail.train_manager.rail_segments.len(), 20093);
+        assert_eq!(tail.train_manager.trains.len(), 96);
+        assert_eq!(tail.active_entities.group_count, 195);
+        // The second fixture has more active entity references.
+        assert_eq!(tail.active_entities.total_entities, 19658);
+
+        // ForceData landing bytes on the second fixture.
+        let mut force_offset = tail.offset_after;
+        let force_count = read_u32(&data, &mut force_offset).unwrap();
+        let force_index = read_u8(&data, &mut force_offset).unwrap();
+        let force_name = read_map_so_string(&data, &mut force_offset).unwrap();
+        assert_eq!(force_count, 3);
+        assert_eq!(force_index, 1);
+        assert_eq!(force_name, "player");
+    }
+
+    #[test]
+    fn test_map_tail_mutation_counter_byte_changes_output() {
+        let Some(data) = load_inflated_level_dat0() else {
+            eprintln!("fixture extraction missing; skipping");
+            return;
+        };
+
+        let original = {
+            let mut offset = 162215;
+            parse_map_tail_sections(&data, &mut offset).unwrap()
+        };
+
+        // Flip the second byte of the first u32 counter (the counts block
+        // starts at offset 162215). The parsed counters must change (or
+        // the parse must fail) — never stay identical. Only the section's
+        // own bytes (plus the ForceData landing bytes) are needed.
+        let mut mutated = data[162215..388496].to_vec();
+        mutated[1] ^= 0x01;
+        let mut offset = 0;
+        match parse_map_tail_sections(&mutated, &mut offset) {
+            Ok(t2) => {
+                assert_ne!(t2.map_counts.counters[0], original.map_counts.counters[0]);
+            }
+            Err(_) => {
+                // A structural rejection is also acceptable.
+            }
+        }
+    }
+
+    #[test]
+    fn test_map_tail_mutation_train_id_byte_changes_output() {
+        let Some(data) = load_inflated_level_dat0() else {
+            eprintln!("fixture extraction missing; skipping");
+            return;
+        };
+
+        let original = {
+            let mut offset = 162215;
+            parse_map_tail_sections(&data, &mut offset).unwrap()
+        };
+        let original_train_id = original.train_manager.trains[0].train_id;
+
+        // The trains section starts at offset 262900 (u32 count at
+        // 262900..262904); the first train's u32 id occupies
+        // 262904..262908. Flip its second byte; the parsed train id must
+        // change (or the parse must fail).
+        let mut mutated = data.clone();
+        mutated[262905] ^= 0x01;
+        let mut offset = 162215;
+        match parse_map_tail_sections(&mutated, &mut offset) {
+            Ok(t2) => {
+                assert_eq!(t2.offset_after, 388480);
+                assert_ne!(
+                    t2.train_manager.trains[0].train_id,
+                    original_train_id
+                );
+            }
+            Err(_) => {
+                // A structural rejection is also acceptable.
+            }
+        }
+    }
+
+    #[test]
+    fn test_level_dat_content_includes_map_tail_sections() {
+        let Some(data) = load_inflated_level_dat0() else {
+            eprintln!("fixture extraction missing; skipping");
+            return;
+        };
+
+        let content = parse_level_dat_content(&data).unwrap();
+        let tail = content
+            .map_tail_sections
+            .as_ref()
+            .expect("Map::save tail sections must decode in the fixture");
+        assert_eq!(tail.offset_after, 388480);
+        assert_eq!(tail.train_manager.trains.len(), 96);
     }
 }

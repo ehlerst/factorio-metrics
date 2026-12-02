@@ -7,12 +7,15 @@ pub mod force;
 pub mod network; pub mod flow_statistics;
 pub use level_init::{parse_save_file_header, HeaderError, SaveFileHeader};
 pub use level_dat::{
-    parse_applied_migrations, parse_prototype_tables, AppliedMigration, AppliedMigrations,
-    AutoplaceControlEntry, GameFinishedInfo, LevelDatContent, LevelDatError,
-    LocalisedString, MapGenSettingsInfo, MapMetadata, MapPosition, MapSettingsInfo,
-    PROTOTYPE_TABLE_LAYOUT, PrototypeEntry, PrototypeGroup, PrototypeTable,
-    PrototypeTables, PropertyValue, PropertyExpressionName, RandomGeneratorState,
-    SettingsEntry, StartupSettings,
+    parse_applied_migrations, parse_map_tail_sections, parse_prototype_tables,
+    ActiveEntitiesSummary, AppliedMigration, AppliedMigrations, AutoplaceControlEntry,
+    CircuitCondition, CircuitRhsValue, GameFinishedInfo, LevelDatContent, LevelDatError,
+    LocalisedString, MapCounts, MapGenSettingsInfo, MapMetadata, MapModSetting, MapModSettings,
+    MapPosition, MapSettingsInfo, MapTailSections, ModSettingValue, Planets, PROTOTYPE_TABLE_LAYOUT,
+    PrototypeEntry, PrototypeGroup, PrototypeTable, PrototypeTables, PropertyValue,
+    PropertyExpressionName, RailPath, RailPathWaypoint, RailSegment, RandomGeneratorState,
+    ScheduleInterrupt, ScheduleRecord, Schedulable, SettingsEntry, SignalIdWithQuality,
+    StartupSettings, Train, TrainController, TrainManager, TrainSignalLogic, WaitCondition,
 };
 pub use surface::{Surface, SurfaceError};
 pub use force::{Force, ForceError};
