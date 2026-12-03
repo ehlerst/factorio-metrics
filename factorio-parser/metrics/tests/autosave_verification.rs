@@ -1,9 +1,10 @@
 //! Multi-save verification: parse and export all 5 real autosave fixtures.
 //!
 //! Honesty contract: only values the crate can decode are asserted here.
-//! Surfaces, forces, flow statistics, electric/logistic networks and the
-//! game tick are NOT decoded by this crate (they live deep in the stream),
-//! so the tests assert they are honestly empty/None rather than fabricated.
+//! Forces are decoded (all 3 ForceData records in each verified save);
+//! surfaces, flow statistics, electric/logistic networks and the game
+//! tick are NOT decoded by this crate (they live deep in the stream), so
+//! the tests assert they are honestly empty/None rather than fabricated.
 //! The real, non-empty values verified are the version, the decoded mod
 //! table, the inflated stream size/chunks, the level-init bytes and the
 //! rendered Prometheus metrics — and these differ across the 5 saves.
@@ -85,9 +86,11 @@ fn all_five_autosaves_parse_cleanly_and_metrics_differ() {
         assert!(s.stream_chunks > 0, "stream chunk count must be non-zero");
         assert!(!s.mods.is_empty(), "mod table must not be empty");
 
+        // Forces are decoded from the ForceManager section.
+        assert_eq!(s.forces, 3, "all 3 ForceData records must decode");
+
         // Honest empty sections: not decoded in this crate.
         assert_eq!(s.surfaces, 0, "surfaces must honestly report 0 (not decoded)");
-        assert_eq!(s.forces, 0, "forces must honestly report 0 (not decoded)");
         assert_eq!(s.electric, 0, "electric networks must honestly report 0 (not decoded)");
         assert_eq!(s.logistic, 0, "logistic networks must honestly report 0 (not decoded)");
         assert_eq!(s.flow_production, 0, "flow statistics must honestly report 0 (not decoded)");

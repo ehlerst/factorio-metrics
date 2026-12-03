@@ -2117,7 +2117,14 @@ fn parse_schedule_interrupt(
 
 /// Reads the `Schedulable` sub-struct: `u32`, three `u64` fields, the
 /// schedule records, the schedule interrupts and the group-name string.
-fn parse_schedulable(data: &[u8], offset: &mut usize) -> Result<Schedulable, LevelDatError> {
+///
+/// Crate-visible because the SpacePlatform records in the ForceManager
+/// section (bead `fm-1hg`) carry a Schedulable block with the identical
+/// wire layout.
+pub(crate) fn parse_schedulable(
+    data: &[u8],
+    offset: &mut usize,
+) -> Result<Schedulable, LevelDatError> {
     let flags = read_u32(data, offset)?;
     let timestamp_a = read_u64(data, offset)?;
     let timestamp_b = read_u64(data, offset)?;

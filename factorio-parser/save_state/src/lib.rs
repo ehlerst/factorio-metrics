@@ -18,7 +18,7 @@ pub use level_dat::{
     StartupSettings, Train, TrainController, TrainManager, TrainSignalLogic, WaitCondition,
 };
 pub use surface::{Surface, SurfaceError};
-pub use force::{Force, ForceError};
+pub use force::{Force, ForceError, ForceManager, SpacePlatform};
 pub use network::{parse_electric_networks, parse_logistic_networks};
 pub use flow_statistics::{FlowStatistics, ProductionEntry, ConsumptionEntry, parse_flow_statistics};
 

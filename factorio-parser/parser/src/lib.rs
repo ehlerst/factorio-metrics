@@ -6,9 +6,10 @@
 //! Phase 2 (this crate): the full pipeline. [`FactorioParser::parse`] reads
 //! the **complete** inflated `level.dat` stream (all chunk members, in
 //! numeric order) sequentially, decodes the mod table honestly, and hands
-//! the real parsed data to the save state — surfaces, forces, networks and
-//! flow statistics honestly report what this crate can decode (currently:
-//! the header/mod table; the deeper sections are not decoded yet).
+//! the real parsed data to the save state — the settings table, prototype
+//! tables, `Map::save` tail and the ForceManager section (all ForceData
+//! records) are decoded; surfaces, networks and flow statistics honestly
+//! report an empty result until their wire layouts are decoded.
 
 use std::io;
 
@@ -32,9 +33,8 @@ impl FactorioParser {
     /// The full inflated `level.dat` stream (every `level.datN` member, in
     /// numeric order) is read sequentially. Only data this crate can decode
     /// is populated in the returned state; sections whose layout is not
-    /// yet decoded (settings, prototype tables, surfaces, forces, networks,
-    /// flow statistics, entities) are either empty or `None`, never
-    /// fabricated.
+    /// yet decoded (surfaces, networks, flow statistics, entities) are
+    /// either empty or `None`, never fabricated.
     pub fn parse<P: AsRef<std::path::Path>>(
         path: P,
     ) -> Result<FactorioSaveState, Box<dyn std::error::Error>> {
@@ -80,19 +80,35 @@ impl FactorioParser {
             }
         }
 
-        // Honest structural reports. Each parser gets a fresh cursor at
-        // byte 0 of the full stream; the sections beyond the mod table are
-        // not decoded in this crate, so each of these honestly reports an
-        // empty vector rather than fabricated entries.
+        // Honest structural reports. The surface/network/flow-statistics
+        // parsers get a fresh cursor at byte 0 of the full stream; their
+        // sections are not decoded in this crate yet, so they honestly
+        // report empty vectors rather than fabricated entries. The
+        // ForceManager section is decoded from its verified start offset.
         if !level_dat.is_empty() {
             let mut surface_cursor = 0usize;
             if let Ok(s) = factorio_save_state::surface::parse_surfaces(&level_dat, &mut surface_cursor) {
                 save_state.surfaces = s;
             }
 
-            let mut force_cursor = 0usize;
-            if let Ok(f) = factorio_save_state::force::parse_forces(&level_dat, &mut force_cursor) {
-                save_state.forces = f;
+            // ForceManager: the ForceData records begin exactly where
+            // the `Map::save` tail section ended (`offset_after` from the
+            // level.dat walk — offset 388480 in factorio-save.zip and
+            // offset 392034 in _autosave1.zip). When the tail section was
+            // not decoded there is no verified start offset, so the
+            // forces are honestly left empty.
+            let force_start = save_state
+                .level_dat_content
+                .as_ref()
+                .and_then(|content| content.map_tail_sections.as_ref())
+                .map_or(0usize, |tail| tail.offset_after);
+            if force_start > 0 {
+                let mut force_cursor = force_start;
+                if let Ok(manager) =
+                    factorio_save_state::force::parse_force_manager(&level_dat, &mut force_cursor)
+                {
+                    save_state.forces = manager.forces;
+                }
             }
 
             let mut electric_cursor = 0usize;
@@ -354,19 +370,28 @@ mod tests {
     }
 
     #[test]
-    fn test_surfaces_and_forces_non_empty() {
+    fn test_surfaces_empty_and_forces_decoded() {
         if !fixture_present() {
             eprintln!("fixture missing; skipping");
             return;
         }
 
-        // Surface and force records live deep inside the stream and are not
-        // decoded in this crate; both parsers honestly report an empty
-        // vector.
+        // Surface records live deep inside the stream and are not decoded
+        // in this crate yet; the surface parser honestly reports an empty
+        // vector. The ForceManager section IS decoded: all 3 ForceData
+        // records (player/enemy/neutral) with their wire indices and the
+        // player's 25 space platforms.
         let st = FactorioParser::parse(fixture()).unwrap();
 
         assert!(st.surfaces.is_empty());
-        assert!(st.forces.is_empty());
+        assert_eq!(st.forces.len(), 3);
+        assert_eq!(st.forces[0].name, "player");
+        assert_eq!(st.forces[0].force_index, 1);
+        assert_eq!(st.forces[0].space_platforms.len(), 25);
+        assert_eq!(st.forces[1].name, "enemy");
+        assert_eq!(st.forces[1].force_index, 2);
+        assert_eq!(st.forces[2].name, "neutral");
+        assert_eq!(st.forces[2].force_index, 3);
     }
 
     #[test]

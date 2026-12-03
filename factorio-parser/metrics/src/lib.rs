@@ -110,8 +110,8 @@ pub struct FactorioMetricsCollector {
     surface_area_total: IntGauge,
     /// Number of forces.
     force_count: IntGauge,
-    /// Sum of force research progress.
-    force_research_progress: Gauge,
+    /// Number of space platforms across all forces.
+    force_space_platforms_total: IntGauge,
     /// Sum of production amounts across all flow entries.
     flow_production_total: Gauge,
     /// Sum of consumption amounts across all flow entries.
@@ -154,7 +154,7 @@ impl FactorioMetricsCollector {
         let surface_count = IntGauge::new("factorio_surface_count", "Number of surfaces").expect("valid surface count gauge");
         let surface_area_total = IntGauge::new("factorio_surface_area_total", "Sum of surface widths * heights").expect("valid surface area gauge");
         let force_count = IntGauge::new("factorio_force_count", "Number of forces").expect("valid force count gauge");
-        let force_research_progress = Gauge::new("factorio_force_research_progress", "Sum of force research progress").expect("valid research progress gauge");
+        let force_space_platforms_total = IntGauge::new("factorio_force_space_platforms_total", "Number of space platforms across all forces").expect("valid space platforms gauge");
         let flow_production_total = Gauge::new("factorio_flow_production_total", "Sum of production amounts").expect("valid flow production gauge");
         let flow_consumption_total = Gauge::new("factorio_flow_consumption_total", "Sum of consumption amounts").expect("valid flow consumption gauge");
         let flow_production_entries = IntGauge::new("factorio_flow_production_entries", "Number of production flow entries").expect("valid flow production entries gauge");
@@ -176,7 +176,7 @@ impl FactorioMetricsCollector {
         registry.register(Box::new(surface_count.clone())).expect("register surface count gauge");
         registry.register(Box::new(surface_area_total.clone())).expect("register surface area gauge");
         registry.register(Box::new(force_count.clone())).expect("register force count gauge");
-        registry.register(Box::new(force_research_progress.clone())).expect("register research progress gauge");
+        registry.register(Box::new(force_space_platforms_total.clone())).expect("register space platforms gauge");
         registry.register(Box::new(flow_production_total.clone())).expect("register production total gauge");
         registry.register(Box::new(flow_consumption_total.clone())).expect("register consumption total gauge");
         registry.register(Box::new(flow_production_entries.clone())).expect("register production entries gauge");
@@ -206,7 +206,7 @@ impl FactorioMetricsCollector {
             surface_count,
             surface_area_total,
             force_count,
-            force_research_progress,
+            force_space_platforms_total,
             flow_production_total,
             flow_consumption_total,
             flow_production_entries,
@@ -262,8 +262,12 @@ impl FactorioMetricsCollector {
         self.surface_area_total.set(area_total as i64);
 
         self.force_count.set(save_state.forces.len() as i64);
-        let research: f64 = save_state.forces.iter().map(|f| f.research_progress).sum();
-        self.force_research_progress.set(research);
+        let platforms: i64 = save_state
+            .forces
+            .iter()
+            .map(|f| f.space_platforms.len() as i64)
+            .sum();
+        self.force_space_platforms_total.set(platforms);
 
         let (flow_prod_total, flow_cons_total, flow_prod_entries, flow_cons_entries) =
             match &save_state.flow_statistics {
