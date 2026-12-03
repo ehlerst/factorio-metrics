@@ -3,9 +3,19 @@
 //! The ForceManager section begins immediately after the `Map::save` tail
 //! section — offset 388480 in the inflated stream of
 //! `fixtures/factorio-save.zip` and offset 392034 in
-//! `fixtures/_autosave1.zip` — and ends exactly on the first byte of the
-//! Surface section: offset 85509826 in `fixtures/factorio-save.zip` and
-//! offset 85585830 in `fixtures/_autosave1.zip`.
+//! `fixtures/_autosave1.zip` — and ends at offset 85509826 in
+//! `fixtures/factorio-save.zip` and offset 85585830 in
+//! `fixtures/_autosave1.zip`.
+//!
+//! NOTE (bead fm-5ea): that end offset is the first byte of the
+//! POST-FORCE section, which is NOT the Surface section. The bytes there
+//! are an SO_u32 count (53461 in factorio-save.zip) followed by exactly
+//! that many 0x01 bytes — a count-prefixed byte array belonging to the
+//! next Map::save sub-section (the decompiled save order puts
+//! RawPointerToTargetable / ElectricNetworkManager / FluidBuffer /
+//! HeatBufferGroup / Inventory / LocalisedString between the force
+//! section and the Surface::save() loop, which runs much later in the
+//! stream). The real Surface section start is not yet identified.
 //!
 //! Wire format (100% Python-verified on both fixtures, bead `fm-1hg`;
 //! reference decoder `decode_forcedata.py`):
@@ -108,7 +118,8 @@ pub struct ForceManager {
     /// `forces_to_delete` section (empty when the count is zero).
     pub forces_to_delete: Vec<u16>,
     /// The stream offset immediately after the section — the first byte
-    /// of the Surface section.
+    /// of the post-force section (NOT the Surface section; see the
+    /// module-level note about bead fm-5ea).
     pub offset_after: usize,
 }
 
@@ -962,9 +973,10 @@ fn parse_force_data(data: &[u8], offset: &mut usize) -> Result<Force, ForceError
 /// The section is `u32 LE force_count` followed by that many ForceData
 /// records (see [`parse_force_data`]) and a trailing
 /// `u32 forces_to_delete` count with that many `u16 LE` force IDs. On
-/// success the cursor lands exactly on the first byte of the Surface
+/// success the cursor lands exactly on the first byte of the post-force
 /// section (offset 85509826 in `fixtures/factorio-save.zip` and offset
-/// 85585830 in `fixtures/_autosave1.zip`).
+/// 85585830 in `fixtures/_autosave1.zip`) — that byte is NOT the start
+/// of the Surface section (bead fm-5ea).
 pub fn parse_force_manager(
     data: &[u8],
     offset: &mut usize,
@@ -1211,7 +1223,8 @@ mod tests {
         assert_eq!(manager.forces[2].space_platforms.len(), 0);
         assert!(manager.forces_to_delete.is_empty());
 
-        // Verified end offset: the first byte of the Surface section.
+        // Verified end offset: the first byte of the post-force section
+        // (NOT the Surface section — see bead fm-5ea).
         assert_eq!(manager.offset_after, 85509826);
 
         // Truncation: the first 8 bytes of the whole stream must fail.
@@ -1269,7 +1282,8 @@ mod tests {
         assert_eq!(manager.forces[2].force_index, 3);
         assert!(manager.forces_to_delete.is_empty());
 
-        // Verified end offset: the first byte of the Surface section.
+        // Verified end offset: the first byte of the post-force section
+        // (NOT the Surface section — see bead fm-5ea).
         assert_eq!(manager.offset_after, 85585830);
     }
 }
