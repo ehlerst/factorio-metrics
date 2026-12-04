@@ -1,10 +1,14 @@
 //! Multi-save verification: parse and export all 5 real autosave fixtures.
 //!
 //! Honesty contract: only values the crate can decode are asserted here.
-//! Forces are decoded (all 3 ForceData records in each verified save);
-//! surfaces, flow statistics, electric/logistic networks and the game
-//! tick are NOT decoded by this crate (they live deep in the stream), so
-//! the tests assert they are honestly empty/None rather than fabricated.
+//! Forces and surfaces are decoded (all 3 ForceData records, and the 30
+//! surface pre-header records plus Surface[0]'s name on every autosave
+//! whose post-force walk is fully covered by the verified schema — all
+//! except _autosave2, whose ScriptRendering section carries a record
+//! type outside the schema {2,9} and so honestly reports 0 surfaces);
+//! flow statistics, electric/logistic networks and the game tick are NOT
+//! decoded by this crate (they live deep in the stream), so the tests
+//! assert they are honestly empty/None rather than fabricated.
 //! The real, non-empty values verified are the version, the decoded mod
 //! table, the inflated stream size/chunks, the level-init bytes and the
 //! rendered Prometheus metrics — and these differ across the 5 saves.
@@ -36,6 +40,7 @@ struct OneSave {
     mods: Vec<String>,
     metrics: String,
     surfaces: usize,
+    first_surface_name: Option<String>,
     forces: usize,
     electric: usize,
     logistic: usize,
@@ -57,6 +62,7 @@ fn parse_one(n: u32) -> OneSave {
         mods: content.mods.clone(),
         metrics,
         surfaces: st.surfaces.len(),
+        first_surface_name: st.surfaces.first().and_then(|s| s.name.clone()),
         forces: st.forces.len(),
         electric: st.electric_networks.len(),
         logistic: st.logistic_networks.len(),
@@ -89,8 +95,32 @@ fn all_five_autosaves_parse_cleanly_and_metrics_differ() {
         // Forces are decoded from the ForceManager section.
         assert_eq!(s.forces, 3, "all 3 ForceData records must decode");
 
+        // Surfaces: the 13-step post-force walk (schema sections 1-13,
+        // bead fm-5ea) is verified byte-exact on factorio-save.zip and
+        // _autosave1.zip and lands on Surface[0]'s name "nauvis" on
+        // _autosave3/4/5 as well. The walk honestly refuses on any
+        // autosave whose ScriptRendering section carries a record type
+        // outside the verified schema {2,9}: _autosave2 carries record
+        // type 8, so it reports 0 surfaces rather than fabricate them.
+        if s.index == 2 {
+            assert_eq!(
+                s.surfaces, 0,
+                "_autosave2 must honestly report 0 (unverified ScriptRendering record type 8)"
+            );
+            assert!(
+                s.first_surface_name.is_none(),
+                "_autosave2 must not report a decoded Surface[0] name"
+            );
+        } else {
+            assert_eq!(s.surfaces, 30, "all 30 surface pre-header records must decode");
+            assert_eq!(
+                s.first_surface_name.as_deref(),
+                Some("nauvis"),
+                "Surface[0]'s name must decode from the bytes"
+            );
+        }
+
         // Honest empty sections: not decoded in this crate.
-        assert_eq!(s.surfaces, 0, "surfaces must honestly report 0 (not decoded)");
         assert_eq!(s.electric, 0, "electric networks must honestly report 0 (not decoded)");
         assert_eq!(s.logistic, 0, "logistic networks must honestly report 0 (not decoded)");
         assert_eq!(s.flow_production, 0, "flow statistics must honestly report 0 (not decoded)");

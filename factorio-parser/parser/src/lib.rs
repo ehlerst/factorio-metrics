@@ -7,8 +7,9 @@
 //! the **complete** inflated `level.dat` stream (all chunk members, in
 //! numeric order) sequentially, decodes the mod table honestly, and hands
 //! the real parsed data to the save state — the settings table, prototype
-//! tables, `Map::save` tail and the ForceManager section (all ForceData
-//! records) are decoded; surfaces, networks and flow statistics honestly
+//! tables, `Map::save` tail, the ForceManager section (all ForceData
+//! records) and the post-force walk into the Surface pre-headers &
+//! Surface[0] name are decoded; networks and flow statistics honestly
 //! report an empty result until their wire layouts are decoded.
 
 use std::io;
@@ -80,23 +81,20 @@ impl FactorioParser {
             }
         }
 
-        // Honest structural reports. The surface/network/flow-statistics
-        // parsers get a fresh cursor at byte 0 of the full stream; their
-        // sections are not decoded in this crate yet, so they honestly
-        // report empty vectors rather than fabricated entries. The
-        // ForceManager section is decoded from its verified start offset.
+        // Honest structural reports. The network/flow-statistics parsers
+        // get a fresh cursor at byte 0 of the full stream; their sections
+        // are not decoded in this crate yet, so they honestly report
+        // empty vectors rather than fabricated entries. The ForceManager
+        // section and the post-force Surface walk are decoded from their
+        // verified offsets.
         if !level_dat.is_empty() {
-            let mut surface_cursor = 0usize;
-            if let Ok(s) = factorio_save_state::surface::parse_surfaces(&level_dat, &mut surface_cursor) {
-                save_state.surfaces = s;
-            }
-
             // ForceManager: the ForceData records begin exactly where
             // the `Map::save` tail section ended (`offset_after` from the
             // level.dat walk — offset 388480 in factorio-save.zip and
             // offset 392034 in _autosave1.zip). When the tail section was
             // not decoded there is no verified start offset, so the
-            // forces are honestly left empty.
+            // forces (and, behind them, the surfaces) are honestly left
+            // empty.
             let force_start = save_state
                 .level_dat_content
                 .as_ref()
@@ -108,6 +106,19 @@ impl FactorioParser {
                     factorio_save_state::force::parse_force_manager(&level_dat, &mut force_cursor)
                 {
                     save_state.forces = manager.forces;
+
+                    // Surface section: the 13-step post-force walk
+                    // starts at the first byte after the ForceManager
+                    // section (`manager.offset_after` — offset
+                    // 85509826 in factorio-save.zip, offset 85585830
+                    // in _autosave1.zip) and lands on Surface[0]'s
+                    // name SO_str (offset 100241311 / 100371171).
+                    let mut surface_cursor = manager.offset_after;
+                    if let Ok(s) =
+                        factorio_save_state::surface::parse_surfaces(&level_dat, &mut surface_cursor)
+                    {
+                        save_state.surfaces = s;
+                    }
                 }
             }
 
@@ -370,20 +381,23 @@ mod tests {
     }
 
     #[test]
-    fn test_surfaces_empty_and_forces_decoded() {
+    fn test_surfaces_and_forces_decoded() {
         if !fixture_present() {
             eprintln!("fixture missing; skipping");
             return;
         }
 
-        // Surface records live deep inside the stream and are not decoded
-        // in this crate yet; the surface parser honestly reports an empty
-        // vector. The ForceManager section IS decoded: all 3 ForceData
-        // records (player/enemy/neutral) with their wire indices and the
-        // player's 25 space platforms.
+        // The ForceManager section IS decoded: all 3 ForceData records
+        // (player/enemy/neutral) with their wire indices and the
+        // player's 25 space platforms. The 13-step post-force walk
+        // decodes the 30 surface pre-header records plus Surface[0]'s
+        // name.
         let st = FactorioParser::parse(fixture()).unwrap();
 
-        assert!(st.surfaces.is_empty());
+        assert_eq!(st.surfaces.len(), 30);
+        assert_eq!(st.surfaces[0].name.as_deref(), Some("nauvis"));
+        assert_eq!(st.surfaces[0].surface_index, 0);
+        assert!(st.surfaces[1].name.is_none());
         assert_eq!(st.forces.len(), 3);
         assert_eq!(st.forces[0].name, "player");
         assert_eq!(st.forces[0].force_index, 1);

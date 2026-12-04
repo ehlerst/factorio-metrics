@@ -104,15 +104,30 @@ These structures are serialized during save file creation and deserialized durin
 
 ---
 
-## Surface section status (bead `fm-5ea`) — NOT yet decoded
+## Surface section (bead `fm-5ea`) — decoded
 
-The `FactorioSaveState.surfaces` parser (`save_state/src/surface.rs`) is still an
-honest stub: it does not decode any Surface record and reports an empty vector.
-This section records what was verified byte-exact on `fixtures/factorio-save.zip`
-(411,369,260-byte inflated level stream) so the section can be resumed without
-re-deriving the negatives below.
+The `FactorioSaveState.surfaces` parser (`save_state/src/surface.rs`) decodes
+the 13-section post-force walk (schema sections 1-13) from the first byte after
+the ForceManager section and lands byte-exact on Surface[0]'s name. Reference
+decoder: `scratch/verify_surface_schema_v2.py`. The walk **starts** at
+`ForceManager.offset_after` (`85509826` in `fixtures/factorio-save.zip`,
+`85585830` in `_autosave1.zip`) — the first byte of the POST-FORCE
+sub-sections — and advances through 12 sub-sections to the Surface pre-headers
+(section 13) and Surface[0]'s leading `SO_str` name (`100241311` /
+`100371171`). `85509826` is therefore the **walk start**, not the Surface
+pre-header location.
 
-### What is NOT true (debunked hypotheses)
+Verified byte-exact (walk lands on Surface[0] name `"nauvis"`, 30 surface
+pre-header records, cursor ends exactly at the verified offset) on
+`factorio-save.zip`, `_autosave1.zip`, `_autosave3.zip`, `_autosave4.zip` and
+`_autosave5.zip`. **`_autosave2.zip` is the one autosave the walk does NOT
+cover**: its ScriptRendering section (section 8) carries a record type **8**
+(stream offset `87307499`) whose payload layout is not in the verified schema
+(record types 2 and 9 only), so the parser honestly refuses the walk and reports
+0 surfaces for that save rather than fabricate them. Decoding type 8 needs its
+`Surface.cpp` layout, which is out of scope here (anti-spin rule).
+
+### Historical negatives (why the section was hard to find)
 
 * The Surface section is **not** at offset `85509826`. That offset is the first
   byte of the POST-FORCE sub-sections (`SO_u32 53461` + exactly 53461 `0x01`
@@ -141,16 +156,10 @@ re-deriving the negatives below.
   `… 06 "planet" 04 00 01 00 06 "nauvis" 02 00 08 "vulcanus" …`), so a
   `<count> + N×name` scan cannot bracket the Surface section.
 
-### What is still required to decode surfaces
+### Still not decoded within a Surface record
 
-1. The `Surface::save()` field layout from the decompiled `Surface.cpp`
-   (name is field 0 = `SO_str`; it then embeds per-surface `MapGenSettings`,
-   `NoiseProgram` data and the per-cell tile arrays, which for the main
-   `nauvis` surface alone are tens of MB).
-2. The exact stream offset where `Map::save()` writes the `SO_u32 surface_count`
-   (it runs after ForceData + the post-force sub-sections, i.e. well past
-   `85509826`, in the upper half of the ~411 MB stream).
-
-Both require the decompiled source reference, which the current worker session
-is not permitted to consult (anti-spin rule). The parser therefore stays an
-honest empty-vector stub until that pre-verification lands.
+Within a single Surface record, only the leading `SO_str` name is decoded.
+The record's embedded per-surface `MapGenSettings`, `NoiseProgram` data and
+per-cell tile arrays (tens of MB for the main `nauvis` surface alone) are not
+decoded yet, so the walk stops right after Surface[0]'s name and the remaining
+29 records' names stay `None` until their full records are decoded.
