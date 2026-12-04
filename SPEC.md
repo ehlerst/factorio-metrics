@@ -28,6 +28,39 @@ Based on the decompiled C++ source from `ElectricNetwork.cpp`, the ElectricNetwo
    - `save()` method handles serialization of electric network data
    - `mergeTo()` method combines networks during merging operations
 
+### ElectricNetworkManager Wire Layout (byte-verified, Factorio 2.1.25)
+
+Verified byte-exact by the Python walker `scratch/decode_electric_network.py`
+on `fixtures/factorio-save.zip` (section start stream offset 87338127 →
+section end 99563792, `net_cnt = 96`) and on `fixtures/_autosave1.zip`
+(start 87422723 → end 99698028, `net_cnt = 95`). This is section 9 of the
+post-force walk, immediately after section 8 (ScriptRendering).
+
+- `u32 next_id` — the manager's next-id counter.
+- `u32 net_cnt` — the number of electric networks.
+- Per network (`net_cnt` times):
+  - `u8 flag`
+  - `u32 sub_cnt` subnetworks; each subnetwork is `u32 + u32`, then 9 ×
+    (`SO_u16 group_cnt` energy groups, each with `u32 es_cnt` energy
+    sources, each source `8B + SO_u16`).
+  - `bool has_stats`; when set, a FlowStatistics record over
+    `IDWithQuality` keys (8 Precision blocks + 5 ID maps). Map [2]
+    (produced) and map [3] (consumed) values, read as little-endian f64,
+    are the energy produced / consumed by the network's entities.
+  - 177 trailing bytes.
+- Then one (`SO_u32 cnt` + `cnt * 10B`) block per energy group seen, one
+  (`SO_u32 cnt` + `cnt * (4B + SO_u16)`) block per energy source seen, and
+  a `SO_u32`-counted tail of 28-byte blocks.
+
+`SO_u32` / `SO_u16` are the `Map::save` one-byte-header forms: a header
+byte `v`; when `v < 0xff` the value is `v`, otherwise a full LE value
+follows the header byte.
+
+Ground truth (`fixtures/factorio-save.zip`): 96 networks, 33 of them with
+non-empty produced/consumed maps; grand produced sum ≈
+13,390,559,140,179,928 J and grand consumed sum ≈
+13,390,559,140,365,740 J.
+
 ### LogisticNetwork Binary Layout
 
 Based on the decompiled C++ source from `LogisticNetwork.cpp`, the LogisticNetwork structure has the following key components:

@@ -72,6 +72,8 @@
 //! consumed structurally. No fixture literal strings or byte offsets
 //! appear outside of the test module.
 
+use crate::ElectricNetwork;
+
 /// Error type for surface parsing
 #[derive(Debug)]
 pub enum SurfaceError {
@@ -109,6 +111,18 @@ pub struct Surface {
     /// stops right after reading it); the remaining records' names are
     /// `None` until their full records are decoded.
     pub name: Option<String>,
+}
+
+/// The output of the post-force walk: the decoded [`Surface`] records
+/// (section 1) plus the [`ElectricNetwork`]s decoded from the
+/// ElectricNetworkManager section (section 9) encountered along the way.
+#[derive(Debug, Clone)]
+pub struct PostForceWalk {
+    /// The surface records decoded in section 1.
+    pub surfaces: Vec<Surface>,
+    /// The electric networks decoded in section 9 (the
+    /// ElectricNetworkManager section).
+    pub electric_networks: Vec<ElectricNetwork>,
 }
 
 // ---------------------------------------------------------------------------
@@ -309,43 +323,6 @@ fn read_localised_string(data: &[u8], offset: &mut usize) -> Result<(), SurfaceE
     Ok(())
 }
 
-/// Reads one FlowStatistics record (`has_quality` selects the key
-/// width): 8 Precision blocks (each 3 × (`u32` count + count entries of
-/// key + `u16 n` + `n * 4B + 8B`)) followed by 5 ID map blocks (each
-/// `SO_u32` count + count × (key + 8B)).
-fn read_flow_statistics(
-    data: &[u8],
-    offset: &mut usize,
-    has_quality: bool,
-) -> Result<(), SurfaceError> {
-    for _ in 0..8 {
-        for _ in 0..3 {
-            let count = read_u32(data, offset)?;
-            for _ in 0..count {
-                if has_quality {
-                    read_id_with_quality(data, offset)?;
-                } else {
-                    read_u16(data, offset)?;
-                }
-                let n = read_u16(data, offset)?;
-                skip(data, offset, n as usize * 4 + 8)?;
-            }
-        }
-    }
-    for _ in 0..5 {
-        let count = so_u32(data, offset)?;
-        for _ in 0..count {
-            if has_quality {
-                read_id_with_quality(data, offset)?;
-            } else {
-                read_u16(data, offset)?;
-            }
-            skip(data, offset, 8)?;
-        }
-    }
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // Post-force section walkers (schema sections 1-12)
 // ---------------------------------------------------------------------------
@@ -528,58 +505,19 @@ fn walk_script_rendering(data: &[u8], offset: &mut usize) -> Result<(), SurfaceE
     Ok(())
 }
 
-/// Section 9: ElectricNetworkManager — `u32 next_id` + `u32 net_cnt`
-/// network records, then the per-group, per-energy-source and tail
-/// blocks that the verified walk's Passes 2-4 describe.
-fn walk_electric_network_manager(data: &[u8], offset: &mut usize) -> Result<(), SurfaceError> {
-    read_u32(data, offset)?; // next network id
-    let network_count = read_u32(data, offset)?;
-    let mut group_total = 0u64;
-    let mut energy_source_total = 0u64;
-    for _ in 0..network_count {
-        read_u8(data, offset)?; // flag
-        let sub_count = read_u32(data, offset)?;
-        for _ in 0..sub_count {
-            read_u32(data, offset)?;
-            read_u32(data, offset)?;
-            for _ in 0..9 {
-                let group_count = so_u16(data, offset)? as u64;
-                group_total += group_count;
-                for _ in 0..group_count {
-                    let energy_count = read_u32(data, offset)? as u64;
-                    energy_source_total += energy_count;
-                    for _ in 0..energy_count {
-                        skip(data, offset, 8)?;
-                        so_u16(data, offset)?;
-                    }
-                }
-            }
-        }
-        let has_stats = read_bool(data, offset)?;
-        if has_stats {
-            read_flow_statistics(data, offset, true)?;
-        }
-        skip(data, offset, 177)?;
-    }
-
-    // Pass 2: one (SO_u32 count + count * 10B) block per group seen.
-    for _ in 0..group_total {
-        let count = so_u32(data, offset)?;
-        skip(data, offset, count as usize * 10)?;
-    }
-    // Pass 3: one (SO_u32 count + count * (4B + SO_u16)) block per
-    // energy source seen.
-    for _ in 0..energy_source_total {
-        let count = so_u32(data, offset)?;
-        for _ in 0..count {
-            skip(data, offset, 4)?;
-            so_u16(data, offset)?;
-        }
-    }
-    // Pass 4: SO_u32-counted tail blocks of 28 bytes.
-    let tail_count = so_u32(data, offset)?;
-    skip(data, offset, tail_count as usize * 28)?;
-    Ok(())
+/// Section 9: ElectricNetworkManager — decodes the `u32 next_id` +
+/// `u32 net_cnt` network records (returning one [`ElectricNetwork`]
+/// each), then the per-group, per-energy-source and tail blocks that the
+/// verified walk's Passes 2-4 describe. The byte-exact wire layout is
+/// documented on [`crate::network::parse_electric_networks`], which
+/// performs the sequential walk here; this wrapper adapts its error type
+/// to [`SurfaceError`].
+fn walk_electric_network_manager(
+    data: &[u8],
+    offset: &mut usize,
+) -> Result<Vec<ElectricNetwork>, SurfaceError> {
+    crate::network::parse_electric_networks(data, offset)
+        .map_err(|e| SurfaceError::InvalidFormat(e.to_string()))
 }
 
 /// Section 10: FluidAndHeatManager — `u32 seg_cnt` fluid segments
@@ -674,7 +612,7 @@ fn walk_linked_inventories(data: &[u8], offset: &mut usize) -> Result<(), Surfac
 /// (offset `100241318` / `100371178` respectively) and the returned
 /// vector carries every surface's pre-header record plus Surface[0]'s
 /// decoded name.
-pub fn parse_surfaces(data: &[u8], offset: &mut usize) -> Result<Vec<Surface>, SurfaceError> {
+pub fn parse_surfaces(data: &[u8], offset: &mut usize) -> Result<PostForceWalk, SurfaceError> {
     // 1. ControlBehaviorManager
     walk_control_behavior_manager(data, offset)?;
     // 2. Registrations
@@ -692,7 +630,7 @@ pub fn parse_surfaces(data: &[u8], offset: &mut usize) -> Result<Vec<Surface>, S
     // 8. ScriptRendering
     walk_script_rendering(data, offset)?;
     // 9. ElectricNetworkManager
-    walk_electric_network_manager(data, offset)?;
+    let electric_networks = walk_electric_network_manager(data, offset)?;
     // 10. FluidAndHeatManager
     walk_fluid_and_heat_manager(data, offset)?;
     // 11. ScriptInventory
@@ -727,7 +665,10 @@ pub fn parse_surfaces(data: &[u8], offset: &mut usize) -> Result<Vec<Surface>, S
     if let Some(first) = surfaces.first_mut() {
         first.name = Some(so_string(data, offset)?);
     }
-    Ok(surfaces)
+    Ok(PostForceWalk {
+        surfaces,
+        electric_networks,
+    })
 }
 
 #[cfg(test)]
@@ -874,7 +815,8 @@ mod tests {
     fn test_parse_surfaces_minimal_record() {
         let data = minimal_surface_buffer(b'a');
         let mut offset = 0usize;
-        let surfaces = parse_surfaces(&data, &mut offset).expect("minimal record parses");
+        let walk = parse_surfaces(&data, &mut offset).expect("minimal record parses");
+        let surfaces = &walk.surfaces;
         assert_eq!(surfaces.len(), 1);
         assert_eq!(surfaces[0].surface_index, 0);
         assert_eq!(surfaces[0].entry_count, 0);
@@ -897,9 +839,9 @@ mod tests {
         let mut offset2 = 0usize;
         let after = parse_surfaces(&mut mutated, &mut offset2).expect("mutated parses");
 
-        assert_eq!(before[0].name.as_deref(), Some("a"));
-        assert_eq!(after[0].name.as_deref(), Some("b"));
-        assert_ne!(before, after);
+        assert_eq!(before.surfaces[0].name.as_deref(), Some("a"));
+        assert_eq!(after.surfaces[0].name.as_deref(), Some("b"));
+        assert_ne!(before.surfaces, after.surfaces);
     }
 
     #[test]
@@ -925,8 +867,13 @@ mod tests {
         assert_eq!(window.len(), end - start);
 
         let mut offset = 0usize;
-        let surfaces =
+        let walk =
             parse_surfaces(&window, &mut offset).expect("post-force walk parses cleanly");
+        let surfaces = &walk.surfaces;
+
+        // Section 9 (the ElectricNetworkManager) is decoded along the
+        // walk: factorio-save.zip carries 96 electric networks.
+        assert_eq!(walk.electric_networks.len(), 96);
 
         // The verified pre-headers of the first five surfaces
         // (surface_index, entry_count, chunk_count).
@@ -959,10 +906,10 @@ mod tests {
         let mut mutated = window.clone();
         mutated[name_byte_pos] = b'x';
         let mut mut_offset = 0usize;
-        let mut_surfaces = parse_surfaces(&mutated, &mut mut_offset)
+        let mut_walk = parse_surfaces(&mutated, &mut mut_offset)
             .expect("mutated window still parses");
-        assert_eq!(mut_surfaces[0].name.as_deref(), Some("xauvis"));
-        assert_ne!(surfaces[0].name, mut_surfaces[0].name);
+        assert_eq!(mut_walk.surfaces[0].name.as_deref(), Some("xauvis"));
+        assert_ne!(surfaces[0].name, mut_walk.surfaces[0].name);
     }
 
     #[test]
@@ -979,8 +926,13 @@ mod tests {
         assert_eq!(window.len(), end - start);
 
         let mut offset = 0usize;
-        let surfaces =
+        let walk =
             parse_surfaces(&window, &mut offset).expect("post-force walk parses cleanly");
+        let surfaces = &walk.surfaces;
+
+        // Section 9 (the ElectricNetworkManager) is decoded along the
+        // walk: _autosave1.zip carries 95 electric networks.
+        assert_eq!(walk.electric_networks.len(), 95);
 
         assert_eq!(surfaces.len(), 30);
         assert_eq!(surfaces[0].surface_index, 0);

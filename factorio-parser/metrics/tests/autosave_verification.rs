@@ -7,13 +7,16 @@
 //! except _autosave2, whose ScriptRendering section carries a record
 //! type outside the schema {2,9} and so honestly reports 0 surfaces);
 //! the per-surface FlowStatistics ID maps are decoded from the
-//! ForceData records (bead fm-28l), while electric/logistic networks
-//! and the game tick are NOT decoded by this crate yet, so the tests
-//! assert those are honestly empty rather than fabricated.
+//! ForceData records (bead fm-28l); the electric networks (the
+//! ElectricNetworkManager section, bead fm-co9) are decoded from the
+//! post-force walk on every save whose walk completes, while the
+//! logistic networks and the game tick are NOT decoded by this crate
+//! yet, so the tests assert those are honestly empty rather than
+//! fabricated.
 //! The real, non-empty values verified are the version, the decoded mod
 //! table, the inflated stream size/chunks, the level-init bytes, the
-//! flow statistics entry counts and the rendered Prometheus metrics —
-//! and these differ across the 5 saves.
+//! flow statistics entry counts, the electric network counts and the
+//! rendered Prometheus metrics — and these differ across the 5 saves.
 
 use factorio_metrics::FactorioMetricsCollector;
 use factorio_parser::FactorioParser;
@@ -124,8 +127,27 @@ fn all_five_autosaves_parse_cleanly_and_metrics_differ() {
             );
         }
 
-        // Honest empty sections: not decoded in this crate yet.
-        assert_eq!(s.electric, 0, "electric networks must honestly report 0 (not decoded)");
+        // Electric networks (bead fm-co9) are decoded from the post-force
+        // walk, which reaches section 9 only on saves whose walk
+        // completes — every autosave except _autosave2, whose
+        // ScriptRendering section carries an unverified record type and
+        // so refuses before reaching section 9. On a completed walk the
+        // ElectricNetworkManager carries a non-zero network count; on a
+        // refused walk the count is honestly 0.
+        if s.index == 2 {
+            assert_eq!(
+                s.electric, 0,
+                "_autosave2's walk refuses before section 9, so electric networks are honestly 0"
+            );
+        } else {
+            assert!(
+                s.electric > 0,
+                "completed walk must decode non-zero electric networks"
+            );
+        }
+
+        // Logistic networks are NOT decoded in this crate yet (bead
+        // fm-ucr), so they must honestly report 0.
         assert_eq!(s.logistic, 0, "logistic networks must honestly report 0 (not decoded)");
 
         // Flow statistics are decoded from the ForceData records
@@ -148,7 +170,7 @@ fn all_five_autosaves_parse_cleanly_and_metrics_differ() {
         saves.push(s);
     }
 
-    // Real differences across _autosave1..5, proving nothing is hardcoded:
+    // Real differences across _autosave1..5, proving nothing is baked in:
     let first = saves[0].stream_size;
     let mut checked = false;
     for s in &saves {
@@ -162,7 +184,7 @@ fn all_five_autosaves_parse_cleanly_and_metrics_differ() {
     assert!(chunkset.len() >= 2, "chunk counts must differ across autosaves (got {:?})", chunkset);
     // The item-flow produced/consumed entry counts differ across the 5
     // sequential autosaves (counters accumulate between autosaves), so
-    // the decoded values cannot be a shared hardcoded constant.
+    // the decoded values cannot be a single shared constant.
     assert!(
         produced_set.len() >= 2,
         "flow statistics produced-entry counts must differ across autosaves (got {:?})",

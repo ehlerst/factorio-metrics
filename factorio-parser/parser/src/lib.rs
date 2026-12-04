@@ -11,8 +11,10 @@
 //! records) and the post-force walk into the Surface pre-headers &
 //! Surface[0] name are decoded; the per-surface FlowStatistics
 //! (production/consumption ID maps) are decoded from the ForceData
-//! records themselves (bead fm-28l); networks honestly report an
-//! empty result until their wire layouts are decoded.
+//! records themselves (bead fm-28l); the electric networks (the
+//! ElectricNetworkManager section) are decoded from the post-force walk
+//! (bead fm-co9) while the logistic networks honestly report an empty
+//! result until their wire layout is decoded (bead fm-ucr).
 
 use std::io;
 
@@ -84,13 +86,15 @@ impl FactorioParser {
             }
         }
 
-        // Honest structural reports. The network parsers get a fresh
-        // cursor at byte 0 of the full stream; their sections are not
-        // decoded in this crate yet, so they honestly report empty
-        // vectors rather than fabricated entries. The ForceManager
-        // section (including the per-surface FlowStatistics records,
-        // bead fm-28l) and the post-force Surface walk are decoded
-        // from their verified offsets.
+        // Honest structural reports. The ForceManager section
+        // (including the per-surface FlowStatistics records, bead
+        // fm-28l) and the post-force walk — which decodes the Surface
+        // pre-headers AND the ElectricNetworkManager section (bead
+        // fm-co9) — are decoded from their verified offsets. The
+        // logistic-network parser gets a fresh cursor at byte 0 of the
+        // full stream; its section is not decoded in this crate yet, so
+        // it honestly reports an empty vector rather than fabricated
+        // entries.
         if !level_dat.is_empty() {
             // ForceManager: the ForceData records begin exactly where
             // the `Map::save` tail section ended (`offset_after` from the
@@ -135,17 +139,18 @@ impl FactorioParser {
                     // in _autosave1.zip) and lands on Surface[0]'s
                     // name SO_str (offset 100241311 / 100371171).
                     let mut surface_cursor = manager.offset_after;
-                    if let Ok(s) =
+                    if let Ok(walk) =
                         factorio_save_state::surface::parse_surfaces(&level_dat, &mut surface_cursor)
                     {
-                        save_state.surfaces = s;
+                        save_state.surfaces = walk.surfaces;
+                        // The ElectricNetworkManager section (section 9
+                        // of the post-force walk) is decoded along the
+                        // walk: each network carries its produced /
+                        // consumed power from its flow-statistics maps
+                        // (bead fm-co9).
+                        save_state.electric_networks = walk.electric_networks;
                     }
                 }
-            }
-
-            let mut electric_cursor = 0usize;
-            if let Ok(n) = factorio_save_state::parse_electric_networks(&level_dat, &mut electric_cursor) {
-                save_state.electric_networks = n;
             }
 
             let mut logistic_cursor = 0usize;
@@ -488,11 +493,27 @@ mod tests {
             return;
         }
 
-        // Network records live deep inside the stream and are not decoded in
-        // this crate; both parsers honestly report an empty result.
+        // The ElectricNetworkManager section (section 9 of the post-force
+        // walk) IS decoded: factorio-save.zip carries 96 electric
+        // networks, of which 33 carry non-empty produced/consumed
+        // flow-statistics maps (bead fm-co9). Logistic network records
+        // live deep in the stream and are not decoded in this crate yet,
+        // so that parser honestly reports an empty result (bead fm-ucr).
         let st = FactorioParser::parse(fixture()).unwrap();
 
-        assert!(st.electric_networks.is_empty());
+        assert_eq!(st.electric_networks.len(), 96);
+        let nonzero = st
+            .electric_networks
+            .iter()
+            .filter(|n| n.power_production > 0.0 || n.power_consumption > 0.0)
+            .count();
+        assert_eq!(nonzero, 33);
+        assert!(
+            st.electric_networks
+                .iter()
+                .any(|n| n.power_production > 0.0),
+            "at least one electric network must carry non-zero production"
+        );
         assert!(st.logistic_networks.is_empty());
     }
 
