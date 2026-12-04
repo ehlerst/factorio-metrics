@@ -23,8 +23,8 @@ fn main() {
             
             // Print some details if available
             if let Some(stats) = &save_state.flow_statistics {
-                println!("Production entries: {}", stats.production.len());
-                println!("Consumption entries: {}", stats.consumption.len());
+                println!("Production entries: {}", stats.produced_entries());
+                println!("Consumption entries: {}", stats.consumed_entries());
             }
         }
         Err(e) => {

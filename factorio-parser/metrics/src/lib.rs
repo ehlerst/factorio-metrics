@@ -258,13 +258,17 @@ impl FactorioMetricsCollector {
             .sum();
         self.force_space_platforms_total.set(platforms);
 
+        // Flow statistics decoded from the ForceData records (bead
+        // fm-28l): the gauges carry the item-flow produced/consumed
+        // totals (map [2] / map [3] entries) summed over every force
+        // and surface.
         let (flow_prod_total, flow_cons_total, flow_prod_entries, flow_cons_entries) =
             match &save_state.flow_statistics {
                 Some(stats) => (
-                    stats.production.iter().map(|e| e.amount).sum::<f64>(),
-                    stats.consumption.iter().map(|e| e.amount).sum::<f64>(),
-                    stats.production.len() as i64,
-                    stats.consumption.len() as i64,
+                    stats.total_produced() as f64,
+                    stats.total_consumed() as f64,
+                    stats.produced_entries() as i64,
+                    stats.consumed_entries() as i64,
                 ),
                 None => (0.0, 0.0, 0, 0),
             };

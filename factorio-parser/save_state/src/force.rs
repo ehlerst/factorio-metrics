@@ -41,6 +41,8 @@
 //! structurally and their counts are reported instead of the raw bytes.
 //! No fixture literal strings appear outside of the test module.
 
+use crate::flow_statistics::{parse_flow_record, FlowMaps, SurfaceFlowStatistics};
+
 /// Error type for force parsing
 #[derive(Debug)]
 pub enum ForceError {
@@ -93,6 +95,11 @@ pub struct Force {
     pub research_progress_entries: u32,
     /// The space platforms owned by this force, in stream order.
     pub space_platforms: Vec<SpacePlatform>,
+    /// The per-surface ForceStatistics block of the record: one
+    /// [`SurfaceFlowStatistics`] per surface (surface-index order),
+    /// each carrying the lazily-present item/fluid/entity-build/
+    /// entity-kill FlowStatistics ID maps (bead fm-28l).
+    pub flow_statistics: Vec<SurfaceFlowStatistics>,
 }
 
 impl Force {
@@ -104,6 +111,7 @@ impl Force {
             technology_count: 0,
             research_progress_entries: 0,
             space_platforms: Vec::new(),
+            flow_statistics: Vec::new(),
         }
     }
 }
@@ -494,68 +502,16 @@ fn read_space_platform(data: &[u8], offset: &mut usize) -> Result<SpacePlatform,
     Ok(SpacePlatform { index, state, name })
 }
 
-/// Reads a `Precision` block: 3 x (`u32` count + count entries of
-/// key + `u16 n` + `n * 4B + 8B`). The key is an `IDWithQuality` when
-/// `has_quality`, a bare `u16` otherwise.
-fn read_precision(
+/// Reads one FlowStatistics record (8 Precision blocks + 5 ID maps,
+/// see [`crate::flow_statistics::parse_flow_record`]) and decodes the
+/// ID-map values instead of skipping them (bead fm-28l).
+fn read_flow_record(
     data: &[u8],
     offset: &mut usize,
     has_quality: bool,
-) -> Result<(), ForceError> {
-    for _ in 0..3 {
-        let count = read_u32(data, offset)?;
-        if count >= 50_000 {
-            return Err(ForceError::InvalidFormat(format!(
-                "FlowStatistics precision count {} exceeds the verified bound at offset {}",
-                count,
-                *offset - 4
-            )));
-        }
-        for _ in 0..count {
-            if has_quality {
-                read_id_with_quality(data, offset)?;
-            } else {
-                read_u16(data, offset)?;
-            }
-            let n = read_u16(data, offset)?;
-            skip(data, offset, n as usize * 4 + 8)?;
-        }
-    }
-    Ok(())
-}
-
-/// Reads an ID map block: `SO_u32` count + count x (key + 8B value).
-fn read_id_map(
-    data: &[u8],
-    offset: &mut usize,
-    has_quality: bool,
-) -> Result<u32, ForceError> {
-    let count = so_u32(data, offset)?;
-    for _ in 0..count {
-        if has_quality {
-            read_id_with_quality(data, offset)?;
-        } else {
-            read_u16(data, offset)?;
-        }
-        skip(data, offset, 8)?;
-    }
-    Ok(count)
-}
-
-/// Reads one FlowStatistics record: 8 Precision blocks followed by 5
-/// ID map blocks.
-fn read_flow_statistics(
-    data: &[u8],
-    offset: &mut usize,
-    has_quality: bool,
-) -> Result<(), ForceError> {
-    for _ in 0..8 {
-        read_precision(data, offset, has_quality)?;
-    }
-    for _ in 0..5 {
-        read_id_map(data, offset, has_quality)?;
-    }
-    Ok(())
+) -> Result<FlowMaps, ForceError> {
+    parse_flow_record(data, offset, has_quality)
+        .map_err(|e| ForceError::InvalidFormat(e.to_string()))
 }
 
 /// Reads a (possibly nested) LocalisedString: a `u8` mode byte; when
@@ -900,25 +856,30 @@ fn parse_force_data(data: &[u8], offset: &mut usize) -> Result<Force, ForceError
     skip(data, offset, c_sl as usize)?;
     read_u32(data, offset)?; // spawn positions count
 
-    // ForceStatistics: per-surface lazy-created flow statistics.
+    // ForceStatistics: per-surface lazy-created flow statistics. The
+    // ID-map values are decoded into `flow_statistics` (bead fm-28l),
+    // not skipped.
     let fs_cnt = so_u32(data, offset)?;
+    let mut flow_statistics = Vec::with_capacity(fs_cnt as usize);
     for _ in 0..fs_cnt {
+        let mut surface_stats = SurfaceFlowStatistics::default();
         let has_item_flow = read_bool(data, offset)?;
         if has_item_flow {
-            read_flow_statistics(data, offset, true)?;
+            surface_stats.item_flow = Some(read_flow_record(data, offset, true)?);
         }
         let has_fluid_flow = read_bool(data, offset)?;
         if has_fluid_flow {
-            read_flow_statistics(data, offset, false)?;
+            surface_stats.fluid_flow = Some(read_flow_record(data, offset, false)?);
         }
-        let has_entity_flow = read_bool(data, offset)?;
-        if has_entity_flow {
-            read_flow_statistics(data, offset, true)?;
+        let has_entity_build_flow = read_bool(data, offset)?;
+        if has_entity_build_flow {
+            surface_stats.entity_build_flow = Some(read_flow_record(data, offset, true)?);
         }
-        let has_kill_flow = read_bool(data, offset)?;
-        if has_kill_flow {
-            read_flow_statistics(data, offset, true)?;
+        let has_entity_kill_flow = read_bool(data, offset)?;
+        if has_entity_kill_flow {
+            surface_stats.entity_kill_flow = Some(read_flow_record(data, offset, true)?);
         }
+        flow_statistics.push(surface_stats);
     }
 
     // Tail scalars (16B + 4B), the 6B-per-entry vector and the
@@ -965,6 +926,7 @@ fn parse_force_data(data: &[u8], offset: &mut usize) -> Result<Force, ForceError
         technology_count,
         research_progress_entries: progress_entries,
         space_platforms,
+        flow_statistics,
     })
 }
 

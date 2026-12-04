@@ -9,8 +9,10 @@
 //! the real parsed data to the save state — the settings table, prototype
 //! tables, `Map::save` tail, the ForceManager section (all ForceData
 //! records) and the post-force walk into the Surface pre-headers &
-//! Surface[0] name are decoded; networks and flow statistics honestly
-//! report an empty result until their wire layouts are decoded.
+//! Surface[0] name are decoded; the per-surface FlowStatistics
+//! (production/consumption ID maps) are decoded from the ForceData
+//! records themselves (bead fm-28l); networks honestly report an
+//! empty result until their wire layouts are decoded.
 
 use std::io;
 
@@ -19,7 +21,7 @@ pub use factorio_metadata::{
     AutoplaceControl, Description, FeatureToggle, InfoJson, LevelInit, SaveMetadata,
     TranslationEntry,
 };
-pub use factorio_save_state::{parse_save_file_header, FactorioSaveState, HeaderError, SaveFileHeader, LevelDatContent, parse_electric_networks, parse_logistic_networks, parse_flow_statistics};
+pub use factorio_save_state::{parse_save_file_header, FactorioSaveState, HeaderError, SaveFileHeader, LevelDatContent, parse_electric_networks, parse_logistic_networks};
 pub use factorio_stream::{
     decode_space_optimized_varint_sequence, inflate_chunk,
     parse_level_dat_metadata, read_full_level_stream, ChunkedLevelStream,
@@ -33,8 +35,9 @@ impl FactorioParser {
     ///
     /// The full inflated `level.dat` stream (every `level.datN` member, in
     /// numeric order) is read sequentially. Only data this crate can decode
-    /// is populated in the returned state; sections whose layout is not
-    /// yet decoded (surfaces, networks, flow statistics, entities) are
+    /// is populated in the returned state; the per-surface FlowStatistics
+    /// ID maps are decoded from the ForceData records (bead fm-28l), and
+    /// sections whose layout is not yet decoded (networks, entities) are
     /// either empty or `None`, never fabricated.
     pub fn parse<P: AsRef<std::path::Path>>(
         path: P,
@@ -81,12 +84,13 @@ impl FactorioParser {
             }
         }
 
-        // Honest structural reports. The network/flow-statistics parsers
-        // get a fresh cursor at byte 0 of the full stream; their sections
-        // are not decoded in this crate yet, so they honestly report
-        // empty vectors rather than fabricated entries. The ForceManager
-        // section and the post-force Surface walk are decoded from their
-        // verified offsets.
+        // Honest structural reports. The network parsers get a fresh
+        // cursor at byte 0 of the full stream; their sections are not
+        // decoded in this crate yet, so they honestly report empty
+        // vectors rather than fabricated entries. The ForceManager
+        // section (including the per-surface FlowStatistics records,
+        // bead fm-28l) and the post-force Surface walk are decoded
+        // from their verified offsets.
         if !level_dat.is_empty() {
             // ForceManager: the ForceData records begin exactly where
             // the `Map::save` tail section ended (`offset_after` from the
@@ -105,6 +109,23 @@ impl FactorioParser {
                 if let Ok(manager) =
                     factorio_save_state::force::parse_force_manager(&level_dat, &mut force_cursor)
                 {
+                    // Flow statistics decoded from the ForceData records
+                    // themselves (bead fm-28l): the per-surface
+                    // item/fluid/entity FlowStatistics ID maps.
+                    save_state.flow_statistics = Some(
+                        factorio_save_state::FlowStatistics {
+                            forces: manager
+                                .forces
+                                .iter()
+                                .map(|f| {
+                                    factorio_save_state::ForceFlowStatistics {
+                                        force_name: f.name.clone(),
+                                        surfaces: f.flow_statistics.clone(),
+                                    }
+                                })
+                                .collect(),
+                        },
+                    );
                     save_state.forces = manager.forces;
 
                     // Surface section: the 13-step post-force walk
@@ -130,10 +151,6 @@ impl FactorioParser {
             let mut logistic_cursor = 0usize;
             if let Ok(n) = factorio_save_state::parse_logistic_networks(&level_dat, &mut logistic_cursor) {
                 save_state.logistic_networks = n;
-            }
-
-            if let Ok(stats) = factorio_save_state::parse_flow_statistics(&level_dat) {
-                save_state.flow_statistics = Some(stats);
             }
         }
 
@@ -409,20 +426,59 @@ mod tests {
     }
 
     #[test]
-    fn test_flow_statistics_non_empty() {
+    fn test_flow_statistics_decoded_from_forcedata() {
         if !fixture_present() {
             eprintln!("fixture missing; skipping");
             return;
         }
 
-        // Flow statistics records live deep inside the stream and are not
-        // decoded in this crate; the honest result is empty statistics.
+        // The FlowStatistics ID maps are decoded from the ForceData
+        // records (bead fm-28l). Ground truth on the player force's
+        // surface 0 (Nauvis) in fixtures/factorio-save.zip: 771
+        // produced entries summing to 6,840,113,753 and 645 consumed
+        // entries summing to 6,725,887,461.
         let st = FactorioParser::parse(fixture()).unwrap();
 
-        assert!(st.flow_statistics.is_some());
-        let stats = st.flow_statistics.unwrap();
-        assert!(stats.production.is_empty());
-        assert!(stats.consumption.is_empty());
+        let stats = st
+            .flow_statistics
+            .as_ref()
+            .expect("flow statistics must be decoded from the ForceData records");
+        assert_eq!(stats.forces.len(), 3);
+        let player = &stats.forces[0];
+        assert_eq!(player.force_name, "player");
+        assert_eq!(player.surfaces.len(), 30);
+
+        let item_flow = player
+            .surfaces[0]
+            .item_flow
+            .as_ref()
+            .expect("player surface 0 carries item flow");
+        assert_eq!(item_flow.produced.len(), 771);
+        assert_eq!(
+            item_flow.produced.iter().map(|e| e.value).sum::<u64>(),
+            6_840_113_753
+        );
+        assert_eq!(item_flow.consumed.len(), 645);
+        assert_eq!(
+            item_flow.consumed.iter().map(|e| e.value).sum::<u64>(),
+            6_725_887_461
+        );
+
+        // Fluid flow on surface 0 is present and non-empty.
+        let fluid_flow = player
+            .surfaces[0]
+            .fluid_flow
+            .as_ref()
+            .expect("player surface 0 carries fluid flow");
+        assert!(!fluid_flow.produced.is_empty());
+        assert!(!fluid_flow.consumed.is_empty());
+
+        // The save-level helpers sum the item-flow produced/consumed
+        // maps over every force and surface.
+        assert!(stats.total_produced() > 0);
+        assert!(stats.total_consumed() > 0);
+        assert!(stats.produced_entries() >= 771);
+        assert!(stats.consumed_entries() >= 645);
     }
 
     #[test]

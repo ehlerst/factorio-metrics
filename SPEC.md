@@ -163,3 +163,58 @@ The record's embedded per-surface `MapGenSettings`, `NoiseProgram` data and
 per-cell tile arrays (tens of MB for the main `nauvis` surface alone) are not
 decoded yet, so the walk stops right after Surface[0]'s name and the remaining
 29 records' names stay `None` until their full records are decoded.
+## ForceData FlowStatistics (bead `fm-28l`) — decoded
+
+The per-force FlowStatistics (production/consumption item & fluid
+counters) live **inside each ForceData record** of the ForceManager
+section, immediately after the VisibilityData and the `u32`
+spawn-position count. Wire layout (Python-verified on
+`fixtures/factorio-save.zip` AND `fixtures/_autosave1.zip`; reference
+decoder: `/home/tim/.gemini/antigravity-cli/brain/bd80a067-5a76-
+4899-b2ef-3d2514fae036/scratch/decode_forcedata.py`):
+
+```
+SO_u32 fs_cnt                     (= 30 surfaces in the verified saves)
+for si in 0..fs_cnt:
+    bool has_item_flow            -> FlowStatistics<IDWithQuality<ItemPrototype>, u64>
+    bool has_fluid_flow           -> FlowStatistics<FluidPrototype, f64>
+    bool has_entity_build_flow    -> FlowStatistics<IDWithQuality<EntityPrototype>, u64>
+    bool has_entity_kill_flow     -> FlowStatistics<IDWithQuality<EntityPrototype>, u64>
+```
+
+Each `FlowStatistics` record is **8 Precision blocks followed by 5
+IDMap blocks**:
+
+* Precision block = 3 × ( `u32 LE` count + count × ( key + `u16 LE n`
+  + `n*4B + 8B` ) ). The per-entry values are consumed structurally; the
+  counters this decoder exposes live in the ID maps.
+* Key = `IDWithQuality`: `u16 LE` prototype id plus one quality byte
+  **only when the id is non-zero** (item/entity flow). Fluid-flow keys
+  are bare `u16` ids.
+* IDMap block = `SO_u32` count + count × ( key + 8B little-endian
+  value ). In wire order the five maps are:
+  * [0] f64 input-rate map
+  * [1] f64 output-rate map
+  * [2] input / **produced** totals — u64 counters for item/entity
+    flow, f64 counters for fluid flow
+  * [3] output / **consumed** totals — same type rule as [2]
+  * [4] storage / other totals
+
+Ground truth, player force surface 0 (Nauvis), item-flow maps [2]/[3]:
+
+| fixture             | produced entries | produced sum | consumed entries | consumed sum |
+|---------------------|------------------|--------------|------------------|--------------|
+| factorio-save.zip   | 771              | 6,840,113,753 | 645             | 6,725,887,461 |
+| _autosave1.zip      | 771              | 6,857,778,205 | 645             | 6,741,732,440 |
+
+Rust decoder: `save_state/src/flow_statistics.rs::parse_flow_record`
+(called from `force.rs::parse_force_data`); the decoded ID maps land in
+`Force.flow_statistics` (one `SurfaceFlowStatistics` per surface) and
+are surfaced at the save level as
+`FactorioSaveState.flow_statistics` (`FlowStatistics.forces[*]`), with
+`total_produced()` / `total_consumed()` summing the item-flow maps
+[2]/[3] over every force and surface. The decoded produced/consumed entry
+counts are non-zero on every autosave and differ across
+`_autosave1..5.zip` (counters accumulate between autosaves — asserted
+as at least two distinct values across the five saves in
+`metrics/tests/autosave_verification.rs`).

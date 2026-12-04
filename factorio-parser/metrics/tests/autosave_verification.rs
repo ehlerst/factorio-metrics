@@ -6,12 +6,14 @@
 //! whose post-force walk is fully covered by the verified schema — all
 //! except _autosave2, whose ScriptRendering section carries a record
 //! type outside the schema {2,9} and so honestly reports 0 surfaces);
-//! flow statistics, electric/logistic networks and the game tick are NOT
-//! decoded by this crate (they live deep in the stream), so the tests
-//! assert they are honestly empty/None rather than fabricated.
+//! the per-surface FlowStatistics ID maps are decoded from the
+//! ForceData records (bead fm-28l), while electric/logistic networks
+//! and the game tick are NOT decoded by this crate yet, so the tests
+//! assert those are honestly empty rather than fabricated.
 //! The real, non-empty values verified are the version, the decoded mod
-//! table, the inflated stream size/chunks, the level-init bytes and the
-//! rendered Prometheus metrics — and these differ across the 5 saves.
+//! table, the inflated stream size/chunks, the level-init bytes, the
+//! flow statistics entry counts and the rendered Prometheus metrics —
+//! and these differ across the 5 saves.
 
 use factorio_metrics::FactorioMetricsCollector;
 use factorio_parser::FactorioParser;
@@ -66,8 +68,8 @@ fn parse_one(n: u32) -> OneSave {
         forces: st.forces.len(),
         electric: st.electric_networks.len(),
         logistic: st.logistic_networks.len(),
-        flow_production: st.flow_statistics.as_ref().unwrap().production.len(),
-        flow_consumption: st.flow_statistics.as_ref().unwrap().consumption.len(),
+        flow_production: st.flow_statistics.as_ref().unwrap().produced_entries(),
+        flow_consumption: st.flow_statistics.as_ref().unwrap().consumed_entries(),
     }
 }
 
@@ -81,6 +83,8 @@ fn all_five_autosaves_parse_cleanly_and_metrics_differ() {
     let mut saves = Vec::new();
     let mut sizes: BTreeSet<u64> = BTreeSet::new();
     let mut chunkset: BTreeSet<u32> = BTreeSet::new();
+    let mut produced_set: BTreeSet<usize> = BTreeSet::new();
+    let mut consumed_set: BTreeSet<usize> = BTreeSet::new();
 
     for i in 1..=SAVES {
         let s = parse_one(i);
@@ -120,11 +124,15 @@ fn all_five_autosaves_parse_cleanly_and_metrics_differ() {
             );
         }
 
-        // Honest empty sections: not decoded in this crate.
+        // Honest empty sections: not decoded in this crate yet.
         assert_eq!(s.electric, 0, "electric networks must honestly report 0 (not decoded)");
         assert_eq!(s.logistic, 0, "logistic networks must honestly report 0 (not decoded)");
-        assert_eq!(s.flow_production, 0, "flow statistics must honestly report 0 (not decoded)");
-        assert_eq!(s.flow_consumption, 0, "flow statistics must honestly report 0 (not decoded)");
+
+        // Flow statistics are decoded from the ForceData records
+        // (bead fm-28l): every autosave must carry real, non-zero
+        // produced and consumed item-flow entries.
+        assert!(s.flow_production > 0, "flow statistics produced entries must be non-zero");
+        assert!(s.flow_consumption > 0, "flow statistics consumed entries must be non-zero");
 
         // Exported Prometheus metrics render the real parsed values.
         assert!(s.metrics.contains("factorio_saves_parsed_total 1"), "saves counter missing");
@@ -135,6 +143,8 @@ fn all_five_autosaves_parse_cleanly_and_metrics_differ() {
 
         sizes.insert(s.stream_size);
         chunkset.insert(s.stream_chunks);
+        produced_set.insert(s.flow_production);
+        consumed_set.insert(s.flow_consumption);
         saves.push(s);
     }
 
@@ -150,6 +160,19 @@ fn all_five_autosaves_parse_cleanly_and_metrics_differ() {
     assert!(checked, "at least one save must differ in stream size");
     assert!(sizes.len() >= 2, "stream sizes must differ across autosaves (got {:?})", sizes);
     assert!(chunkset.len() >= 2, "chunk counts must differ across autosaves (got {:?})", chunkset);
+    // The item-flow produced/consumed entry counts differ across the 5
+    // sequential autosaves (counters accumulate between autosaves), so
+    // the decoded values cannot be a shared hardcoded constant.
+    assert!(
+        produced_set.len() >= 2,
+        "flow statistics produced-entry counts must differ across autosaves (got {:?})",
+        produced_set
+    );
+    assert!(
+        consumed_set.len() >= 2,
+        "flow statistics consumed-entry counts must differ across autosaves (got {:?})",
+        consumed_set
+    );
 
     // Prometheus version gauges come from the real level-init frame.
     for s in &saves {
