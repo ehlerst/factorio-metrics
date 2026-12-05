@@ -55,8 +55,8 @@ WantedBy=multi-user.target
 EOF
 
 # Copy existing scripts
-cp packaging/scripts/postinst deb/DEBIAN/postinst
-cp packaging/scripts/preremove deb/DEBIAN/preremove
+cp packaging/scripts/postinstall.sh deb/DEBIAN/postinst
+cp packaging/scripts/preremove.sh deb/DEBIAN/preremove
 
 chmod +x deb/DEBIAN/postinst
 chmod +x deb/DEBIAN/preremove
