@@ -266,33 +266,83 @@ Surface record**, after that surface's name, LocalisedString,
 MapGenSettings, NoiseProgram and SurfaceData payload — i.e. inside the
 multi-hundred-megabyte region this crate does not walk yet.
 
-Verified boundaries of the undecoded region (Python,
-`scratch/peek_regions.py` / `scratch/recon_tail.py`):
+### Per-surface `MapGenSettings` — byte-verified (session 2026-12-05)
+
+Reference decoder: `scratch/verify_surface_mapgen.py` (run on BOTH
+`fixtures/factorio-save.zip` and `fixtures/_autosave1.zip`; the two
+saves agree on structure and on every map-identity value).
+
+The per-surface `MapGenSettings` uses the **same field order** as the
+globally verified `MapGenSettings`
+(`save_state/src/level_dat.rs::parse_map_metadata`) but with the
+Map::save-region **SO_ encodings** (one-byte lengths, `0xFF` escape).
+
+`fixtures/factorio-save.zip` (absolute stream offsets):
+
+| Offset      | Field                                             | Value |
+|-------------|---------------------------------------------------|-------|
+| 100241311   | `SO_str` surface name                             | `"nauvis"` |
+| 100241318   | `u8` LocalisedString mode                         | `0` (plain) |
+| 100241319   | `SO_u32` resource-autoplace count                 | 12 |
+| 100241320   | 12 × (`SO_str` resource + 3 × `f32`)              | `coal 2/3/6` … `water 1/1/1` (ends 100241581) |
+| 100241582   | `SO_u32` per-type autoplace-group count           | 3 |
+| 100241583   | group 0: `SO_str` category + `u8` flag(=1) + `SO_u32` n + n × (`SO_str` + 3×`f32`) | `"decorative"`, n=34, all 1/1/1 (`brown-asterisk` … `white-desert-bush`) |
+| …           | group 1 `"entity"` (n=10), group 2 `"tile"` (n=21) | all 1/1/1 (groups end at 100243178) |
+| 100243179   | `u8` default_all                                  | 0 |
+| 100243180   | `u32` seed                                        | **4124411817** (= global region ✓) |
+| 100243184   | `u32` width                                       | **2000000** (= global ✓) |
+| 100243188   | `u32` height                                      | **2000000** (= global ✓) |
+| 100243192   | `MapPos` area_lt (`0x7FFF` tag = abs i32 pair)    | **(-57344, -57344)** (= global ✓) |
+| 100243202   | `MapPos` area_rb                                  | **(57344, 57344)** (= global ✓) |
+| 100243212   | 2 × `u16` flags                                   | **(0, 32769)** (= global ✓) |
+| 100243216   | `f32` starting_area_size                          | **1.0** (= global ✓) |
+| 100243220   | `u8` peaceful, `u8` no_enemies                    | 0, 0 (= global ✓) |
+| 100243222   | `SO_u32` starting-points count + count × `MapPos` | 1 × abs(0,0) |
+| 100243233   | `SO_u32` property-expr count + pairs              | 0 |
+| 100243234   | `SO_str` cliff base name + `SO_str` per-surface cliff resource | `"cliff"` + `"nauvis_cliff"` |
+| 100243253   | 4 × `f32` cliff params                            | 10.0, 40.0, 0.0, 1.0 |
+| 100243269   | `u8` territory?                                   | 0 (**UNVERIFIED** — may belong to the next section) |
+
+`fixtures/_autosave1.zip`: identical layout, Surface[0] name at
+**100371171**, resource controls end at 100371441, per-type groups end
+at 100373038, MapGenSettings ends at **100373130**. The 48 bytes after
+the groups are **byte-identical** to the factorio-save.zip copy.
+
+### UNVERIFIED boundary (anti-spin stop point)
+
+Absolute offset **100243270** (`fixtures/factorio-save.zip`)/
+**100373130** (`fixtures/_autosave1.zip`). Bytes (identical in both
+saves):
+
+```
+ff c2 8e 00 00 a4 00 00 00 ff 29 04 00 00 1f 50 00 00 00 00 00 00
+01 00 00 00 33 33 33 3f 3f be b1 fc ee 00 00 80 40 ab aa 2a 3e
+ab aa 2a 3f 00 00 00 00
+```
+
+The tail floats (`1.5`, `≈0.823`, `2.0`, `1/6`, `7/6`) strongly
+resemble `NoiseProgram` octave parameters, but the framing (whether the
+`u8 territory` byte belongs to `MapGenSettings`, the vector count
+encoding, octave layout) is NOT verified. Everything from here to the
+end of the stream (≈311 MB: NoiseProgram → `SurfaceData` tilemaps +
+entities → `LogisticNetworkManager`) remains undecoded.
+
+Also verified earlier (Python, `scratch/peek_regions.py` /
+`scratch/recon_tail.py`):
 
 * `fixtures/factorio-save.zip`: inflated stream length **411369260**
-  bytes (393 `level.datN` members). The undecoded region starts at
-  offset **100241318** — the first byte after Surface[0]'s name
-  `SO_str "nauvis"` (name at `100241311`, see the Surface section
-  above) — and runs to the end of the stream.
-* The first bytes of the region (`100241318`) decode as
-  LocalisedString mode `00` + `SO_u32 12` + 12 × ( `SO_str`
-  resource-name + 3 × `f32` ) autoplace-control entries
-  (`coal 4.0/2.0/2.5`, `copper-ore …`, `nauvis_cliff …`,
-  `starting …`) — the `MapGenSettings`-style autoplace list, i.e. the
-  start of Surface[0]'s MapGenSettings payload, NOT a
-  LogisticNetworkManager header.
+  bytes (393 `level.datN` members).
 * The stream tail (final 516 bytes, `411368744..411369260`) is a run of
   small `u32 LE` values (last 16 bytes: `1a 73 0c 00 69 23 29 00 e4
   c7 0b 00 9b cd 21 00`) — an array inside a late Surface record, not a
   manager header.
-* `fixtures/_autosave1.zip`: the same region starts at offset
-  **100371178** (right after Surface[0]'s name).
 
-No byte-verified `Surface::save` / `LogisticNetworkManager::save` wire
-layout exists in this repository, so the old stub decoder that read the
-stream's 10-byte version prologue and reported it as "logistic network
-data" was removed (it decoded nothing of the section). Decoding the
-real section requires the Mayor's Python-verified byte offsets for the
-`Surface::save` walk (name → MapGenSettings → NoiseProgram →
-SurfaceData → LogisticNetworkManager) on `fixtures/factorio-save.zip`
+No byte-verified `NoiseProgram` / `SurfaceData` /
+`LogisticNetworkManager::save` wire layout exists in this repository,
+so the old stub decoder that read the stream's 10-byte version
+prologue and reported it as "logistic network data" was removed (it
+decoded nothing of the section). Decoding the real section requires the
+Mayor's Python-verified byte offsets for the remainder of the
+`Surface::save` walk (**from the unverified boundary above**: NoiseProgram
+→ SurfaceData → LogisticNetworkManager) on `fixtures/factorio-save.zip`
 and `fixtures/_autosave1.zip` (bead `fm-ucr`).
