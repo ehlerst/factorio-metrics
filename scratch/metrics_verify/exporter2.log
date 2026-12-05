@@ -1,0 +1,5 @@
+Starting Factorio Metrics Exporter
+Save path: fixtures/_autosave2.zip
+Prometheus port: 19102
+Interval: 1 seconds
+Exported 3172 bytes of metrics from fixtures/_autosave2.zip
