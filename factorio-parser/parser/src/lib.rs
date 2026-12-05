@@ -13,8 +13,10 @@
 //! (production/consumption ID maps) are decoded from the ForceData
 //! records themselves (bead fm-28l); the electric networks (the
 //! ElectricNetworkManager section) are decoded from the post-force walk
-//! (bead fm-co9) while the logistic networks honestly report an empty
-//! result until their wire layout is decoded (bead fm-ucr).
+//! (bead fm-co9) while the per-surface LogisticNetworkManager sections
+//! (inside the multi-hundred-megabyte Surface records) are not decoded
+//! in this crate yet, so `logistic_networks` stays honestly empty
+//! (bead fm-ucr).
 
 use std::io;
 
@@ -23,7 +25,7 @@ pub use factorio_metadata::{
     AutoplaceControl, Description, FeatureToggle, InfoJson, LevelInit, SaveMetadata,
     TranslationEntry,
 };
-pub use factorio_save_state::{parse_save_file_header, FactorioSaveState, HeaderError, SaveFileHeader, LevelDatContent, parse_electric_networks, parse_logistic_networks};
+pub use factorio_save_state::{parse_save_file_header, FactorioSaveState, HeaderError, SaveFileHeader, LevelDatContent, parse_electric_networks};
 pub use factorio_stream::{
     decode_space_optimized_varint_sequence, inflate_chunk,
     parse_level_dat_metadata, read_full_level_stream, ChunkedLevelStream,
@@ -91,10 +93,11 @@ impl FactorioParser {
         // fm-28l) and the post-force walk — which decodes the Surface
         // pre-headers AND the ElectricNetworkManager section (bead
         // fm-co9) — are decoded from their verified offsets. The
-        // logistic-network parser gets a fresh cursor at byte 0 of the
-        // full stream; its section is not decoded in this crate yet, so
-        // it honestly reports an empty vector rather than fabricated
-        // entries.
+        // per-surface LogisticNetworkManager sections (inside the
+        // Surface records, after each surface's MapGenSettings /
+        // NoiseProgram / SurfaceData payload) are not decoded in this
+        // crate yet, so `logistic_networks` is left at its empty default
+        // rather than carrying invented entries (bead fm-ucr).
         if !level_dat.is_empty() {
             // ForceManager: the ForceData records begin exactly where
             // the `Map::save` tail section ended (`offset_after` from the
@@ -151,11 +154,6 @@ impl FactorioParser {
                         save_state.electric_networks = walk.electric_networks;
                     }
                 }
-            }
-
-            let mut logistic_cursor = 0usize;
-            if let Ok(n) = factorio_save_state::parse_logistic_networks(&level_dat, &mut logistic_cursor) {
-                save_state.logistic_networks = n;
             }
         }
 
@@ -496,9 +494,10 @@ mod tests {
         // The ElectricNetworkManager section (section 9 of the post-force
         // walk) IS decoded: factorio-save.zip carries 96 electric
         // networks, of which 33 carry non-empty produced/consumed
-        // flow-statistics maps (bead fm-co9). Logistic network records
-        // live deep in the stream and are not decoded in this crate yet,
-        // so that parser honestly reports an empty result (bead fm-ucr).
+        // flow-statistics maps (bead fm-co9). The per-surface logistic
+        // network sections live deep inside the Surface records and are
+        // not decoded in this crate yet, so `logistic_networks` is
+        // honestly empty (bead fm-ucr).
         let st = FactorioParser::parse(fixture()).unwrap();
 
         assert_eq!(st.electric_networks.len(), 96);

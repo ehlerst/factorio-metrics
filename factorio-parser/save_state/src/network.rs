@@ -36,9 +36,16 @@
 //! `power_consumption` are the sums of the produced / consumed ID-map
 //! values. Every byte is read sequentially via the advancing cursor. No
 //! fixture literal strings or offsets appear outside the test module.
+//!
+//! The per-surface LogisticNetworkManager sections are NOT decoded in
+//! this crate yet (bead `fm-ucr`): they live inside each Surface record,
+//! after that surface's MapGenSettings / NoiseProgram / SurfaceData
+//! payload, in a multi-hundred-megabyte region whose wire layout is not
+//! byte-verified in this repository. `FactorioSaveState.logistic_networks`
+//! therefore stays empty rather than carrying invented entries.
 
 use crate::flow_statistics::parse_flow_record;
-use crate::{ElectricNetwork, LogisticNetwork};
+use crate::ElectricNetwork;
 
 /// Upper bound on the manager's network count — real saves carry a few
 /// dozen; anything far above that is a corrupt length.
@@ -244,52 +251,6 @@ pub fn parse_electric_networks(
     skip(data, offset, tail_count as usize * 28)?;
 
     Ok(networks)
-}
-
-/// Reads the 10-byte level-stream frame (u16 major, u16 minor, u16 build,
-/// u32 flags) sequentially, validating that the major version is non-zero.
-/// On success the cursor advances past the frame; on failure the cursor is
-/// left at its start.
-fn read_level_frame(
-    data: &[u8],
-    offset: &mut usize,
-) -> Result<(u16, u16, u16, u32), NetworkError> {
-    if data.len().saturating_sub(*offset) < 10 {
-        return Err(NetworkError::Truncated(*offset));
-    }
-    let major = u16::from_le_bytes([data[*offset], data[*offset + 1]]);
-    let minor = u16::from_le_bytes([data[*offset + 2], data[*offset + 3]]);
-    let build = u16::from_le_bytes([data[*offset + 4], data[*offset + 5]]);
-    let flags = u32::from_le_bytes([
-        data[*offset + 6],
-        data[*offset + 7],
-        data[*offset + 8],
-        data[*offset + 9],
-    ]);
-    if major == 0 {
-        return Err(NetworkError::InvalidFormat(
-            "unrecognised major version in frame".to_string(),
-        ));
-    }
-    *offset += 10;
-    Ok((major, minor, build, flags))
-}
-
-/// Parse logistic network data from a level stream.
-///
-/// The logistic network records live deep in the stream (after the
-/// surfaces and entities, which are not decoded in this crate), so no
-/// logistic network record can be decoded honestly from the bytes handed
-/// to this parser. The function validates the frame sequentially —
-/// advancing the cursor exactly past the 10-byte frame — and honestly
-/// returns an empty vector rather than inventing entries. (The real
-/// LogisticNetwork section is decoded in bead `fm-ucr`.)
-pub fn parse_logistic_networks(
-    data: &[u8],
-    offset: &mut usize,
-) -> Result<Vec<LogisticNetwork>, NetworkError> {
-    let _ = read_level_frame(data, offset)?;
-    Ok(Vec::new())
 }
 
 #[cfg(test)]

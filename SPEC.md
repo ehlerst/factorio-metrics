@@ -251,3 +251,48 @@ counts are non-zero on every autosave and differ across
 `_autosave1..5.zip` (counters accumulate between autosaves — asserted
 as at least two distinct values across the five saves in
 `metrics/tests/autosave_verification.rs`).
+
+## Logistic network sections (bead `fm-ucr`) — NOT yet decoded
+
+`FactorioSaveState.logistic_networks` stays **empty**. The per-surface
+`LogisticNetworkManager` sections are NOT among the byte-verified
+post-force walk sections 1-12 (that walk is byte-exact end to end and
+lands on Surface[0]'s name, so there is no undecoded gap between the
+ForceManager section and the Surface records) and they are not in the
+decoded `Map::save` tail (offsets `162215..388480` in
+`fixtures/factorio-save.zip`, fully walked: map counts, mod settings,
+per-planet list, TrainManager). They therefore live **inside each
+Surface record**, after that surface's name, LocalisedString,
+MapGenSettings, NoiseProgram and SurfaceData payload — i.e. inside the
+multi-hundred-megabyte region this crate does not walk yet.
+
+Verified boundaries of the undecoded region (Python,
+`scratch/peek_regions.py` / `scratch/recon_tail.py`):
+
+* `fixtures/factorio-save.zip`: inflated stream length **411369260**
+  bytes (393 `level.datN` members). The undecoded region starts at
+  offset **100241318** — the first byte after Surface[0]'s name
+  `SO_str "nauvis"` (name at `100241311`, see the Surface section
+  above) — and runs to the end of the stream.
+* The first bytes of the region (`100241318`) decode as
+  LocalisedString mode `00` + `SO_u32 12` + 12 × ( `SO_str`
+  resource-name + 3 × `f32` ) autoplace-control entries
+  (`coal 4.0/2.0/2.5`, `copper-ore …`, `nauvis_cliff …`,
+  `starting …`) — the `MapGenSettings`-style autoplace list, i.e. the
+  start of Surface[0]'s MapGenSettings payload, NOT a
+  LogisticNetworkManager header.
+* The stream tail (final 516 bytes, `411368744..411369260`) is a run of
+  small `u32 LE` values (last 16 bytes: `1a 73 0c 00 69 23 29 00 e4
+  c7 0b 00 9b cd 21 00`) — an array inside a late Surface record, not a
+  manager header.
+* `fixtures/_autosave1.zip`: the same region starts at offset
+  **100371178** (right after Surface[0]'s name).
+
+No byte-verified `Surface::save` / `LogisticNetworkManager::save` wire
+layout exists in this repository, so the old stub decoder that read the
+stream's 10-byte version prologue and reported it as "logistic network
+data" was removed (it decoded nothing of the section). Decoding the
+real section requires the Mayor's Python-verified byte offsets for the
+`Surface::save` walk (name → MapGenSettings → NoiseProgram →
+SurfaceData → LogisticNetworkManager) on `fixtures/factorio-save.zip`
+and `fixtures/_autosave1.zip` (bead `fm-ucr`).

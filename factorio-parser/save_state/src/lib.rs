@@ -19,7 +19,7 @@ pub use level_dat::{
 };
 pub use surface::{Surface, SurfaceError};
 pub use force::{Force, ForceError, ForceManager, SpacePlatform};
-pub use network::{parse_electric_networks, parse_logistic_networks};
+pub use network::parse_electric_networks;
 pub use flow_statistics::{
     parse_flow_record, FlowKey, FlowMapEntry, FlowMaps, FlowStatistics, FlowStatisticsError,
     ForceFlowStatistics, SurfaceFlowStatistics,
@@ -46,7 +46,9 @@ pub struct FactorioSaveState {
     pub forces: Vec<Force>,
     /// Electric network data
     pub electric_networks: Vec<ElectricNetwork>,
-    /// Logistic network data
+    /// Logistic network data. Empty until the per-surface
+    /// LogisticNetworkManager sections are decoded (bead `fm-ucr`) — the
+    /// state never carries invented entries.
     pub logistic_networks: Vec<LogisticNetwork>,
     /// Map width
     pub map_width: Option<u32>,
