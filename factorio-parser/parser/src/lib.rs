@@ -13,10 +13,9 @@
 //! (production/consumption ID maps) are decoded from the ForceData
 //! records themselves (bead fm-28l); the electric networks (the
 //! ElectricNetworkManager section) are decoded from the post-force walk
-//! (bead fm-co9) while the per-surface LogisticNetworkManager sections
-//! (inside the multi-hundred-megabyte Surface records) are not decoded
-//! in this crate yet, so `logistic_networks` stays honestly empty
-//! (bead fm-ucr).
+//! (bead fm-co9) and the logistic networks (each ForceData record's
+//! LogisticNetworkManager section) are decoded from the ForceManager
+//! section (bead fm-ucr).
 
 use std::io;
 
@@ -25,7 +24,7 @@ pub use factorio_metadata::{
     AutoplaceControl, Description, FeatureToggle, InfoJson, LevelInit, SaveMetadata,
     TranslationEntry,
 };
-pub use factorio_save_state::{parse_save_file_header, FactorioSaveState, HeaderError, SaveFileHeader, LevelDatContent, parse_electric_networks};
+pub use factorio_save_state::{parse_save_file_header, FactorioSaveState, HeaderError, SaveFileHeader, LevelDatContent, LogisticNetwork, parse_electric_networks};
 pub use factorio_stream::{
     decode_space_optimized_varint_sequence, inflate_chunk,
     parse_level_dat_metadata, read_full_level_stream, ChunkedLevelStream,
@@ -90,14 +89,11 @@ impl FactorioParser {
 
         // Honest structural reports. The ForceManager section
         // (including the per-surface FlowStatistics records, bead
-        // fm-28l) and the post-force walk — which decodes the Surface
-        // pre-headers AND the ElectricNetworkManager section (bead
-        // fm-co9) — are decoded from their verified offsets. The
-        // per-surface LogisticNetworkManager sections (inside the
-        // Surface records, after each surface's MapGenSettings /
-        // NoiseProgram / SurfaceData payload) are not decoded in this
-        // crate yet, so `logistic_networks` is left at its empty default
-        // rather than carrying invented entries (bead fm-ucr).
+        // fm-28l, AND the LogisticNetworkManager sections carrying the
+        // real LogisticNetwork objects, bead fm-ucr) and the post-force
+        // walk — which decodes the Surface pre-headers AND the
+        // ElectricNetworkManager section (bead fm-co9) — are decoded
+        // from their verified offsets.
         if !level_dat.is_empty() {
             // ForceManager: the ForceData records begin exactly where
             // the `Map::save` tail section ended (`offset_after` from the
@@ -133,6 +129,15 @@ impl FactorioParser {
                                 .collect(),
                         },
                     );
+                    // Logistic networks decoded from each ForceData
+                    // record's LogisticNetworkManager section (bead
+                    // fm-ucr): every network across all forces, in
+                    // stream order, into the flat state-level list.
+                    save_state.logistic_networks = manager
+                        .forces
+                        .iter()
+                        .flat_map(|f| f.logistic_networks.iter().cloned())
+                        .collect();
                     save_state.forces = manager.forces;
 
                     // Surface section: the 13-step post-force walk
@@ -494,10 +499,9 @@ mod tests {
         // The ElectricNetworkManager section (section 9 of the post-force
         // walk) IS decoded: factorio-save.zip carries 96 electric
         // networks, of which 33 carry non-empty produced/consumed
-        // flow-statistics maps (bead fm-co9). The per-surface logistic
-        // network sections live deep inside the Surface records and are
-        // not decoded in this crate yet, so `logistic_networks` is
-        // honestly empty (bead fm-ucr).
+        // flow-statistics maps (bead fm-co9). The logistic networks
+        // (each ForceData record's LogisticNetworkManager section) are
+        // decoded from the ForceManager section (bead fm-ucr).
         let st = FactorioParser::parse(fixture()).unwrap();
 
         assert_eq!(st.electric_networks.len(), 96);
@@ -513,7 +517,25 @@ mod tests {
                 .any(|n| n.power_production > 0.0),
             "at least one electric network must carry non-zero production"
         );
-        assert!(st.logistic_networks.is_empty());
+        // The player force's LogisticNetworkManager records carry the
+        // real networks (bead fm-ucr): managers 0,5,8,11,16 are present
+        // with 6,5,2,2,1 networks respectively => 16 total.
+        assert_eq!(st.forces[0].logistic_networks.len(), 16);
+        // The flat state-level list aggregates every force's networks
+        // in stream order.
+        let expected_total: usize =
+            st.forces.iter().map(|f| f.logistic_networks.len()).sum();
+        assert_eq!(st.logistic_networks.len(), expected_total);
+        assert!(!st.logistic_networks.is_empty());
+        // The fixture's big "main" network (id 4) carries a large
+        // supply + request set.
+        let main = st
+            .logistic_networks
+            .iter()
+            .find(|n| n.id == 4)
+            .expect("the fixture's main logistic network (id 4) is decoded");
+        assert_eq!(main.supply_count, 869);
+        assert_eq!(main.request_count, 143);
     }
 
     #[test]

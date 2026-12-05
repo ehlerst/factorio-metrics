@@ -37,12 +37,11 @@
 //! values. Every byte is read sequentially via the advancing cursor. No
 //! fixture literal strings or offsets appear outside the test module.
 //!
-//! The per-surface LogisticNetworkManager sections are NOT decoded in
-//! this crate yet (bead `fm-ucr`): they live inside each Surface record,
-//! after that surface's MapGenSettings / NoiseProgram / SurfaceData
-//! payload, in a multi-hundred-megabyte region whose wire layout is not
-//! byte-verified in this repository. `FactorioSaveState.logistic_networks`
-//! therefore stays empty rather than carrying invented entries.
+//! The LogisticNetworkManager sections (bead `fm-ucr`) do NOT live in
+//! this file: they sit inside each ForceData record, after the
+//! ResearchManager block, and are decoded by
+//! [`crate::force::parse_force_manager`] — `FactorioSaveState`
+//! `.logistic_networks` is populated from there.
 
 use crate::flow_statistics::parse_flow_record;
 use crate::ElectricNetwork;

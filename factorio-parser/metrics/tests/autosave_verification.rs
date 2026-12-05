@@ -9,14 +9,16 @@
 //! the per-surface FlowStatistics ID maps are decoded from the
 //! ForceData records (bead fm-28l); the electric networks (the
 //! ElectricNetworkManager section, bead fm-co9) are decoded from the
-//! post-force walk on every save whose walk completes, while the
-//! logistic networks and the game tick are NOT decoded by this crate
-//! yet, so the tests assert those are honestly empty rather than
-//! fabricated.
+//! post-force walk on every save whose walk completes, and the
+//! logistic networks (each ForceData record's LogisticNetworkManager
+//! section, bead fm-ucr) are decoded from the ForceManager section on
+//! every save. Only the game tick is NOT decoded by this crate, so the
+//! tests assert the decoded values are real rather than fabricated.
 //! The real, non-empty values verified are the version, the decoded mod
 //! table, the inflated stream size/chunks, the level-init bytes, the
-//! flow statistics entry counts, the electric network counts and the
-//! rendered Prometheus metrics — and these differ across the 5 saves.
+//! flow statistics entry counts, the electric network counts, the
+//! logistic network counts and the rendered Prometheus metrics — and
+//! these differ across the 5 saves.
 
 use factorio_metrics::FactorioMetricsCollector;
 use factorio_parser::FactorioParser;
@@ -49,6 +51,8 @@ struct OneSave {
     forces: usize,
     electric: usize,
     logistic: usize,
+    logistic_requests: u64,
+    logistic_supplies: u64,
     flow_production: usize,
     flow_consumption: usize,
 }
@@ -71,6 +75,16 @@ fn parse_one(n: u32) -> OneSave {
         forces: st.forces.len(),
         electric: st.electric_networks.len(),
         logistic: st.logistic_networks.len(),
+        logistic_requests: st
+            .logistic_networks
+            .iter()
+            .map(|n| n.request_count)
+            .sum(),
+        logistic_supplies: st
+            .logistic_networks
+            .iter()
+            .map(|n| n.supply_count)
+            .sum(),
         flow_production: st.flow_statistics.as_ref().unwrap().produced_entries(),
         flow_consumption: st.flow_statistics.as_ref().unwrap().consumed_entries(),
     }
@@ -88,6 +102,8 @@ fn all_five_autosaves_parse_cleanly_and_metrics_differ() {
     let mut chunkset: BTreeSet<u32> = BTreeSet::new();
     let mut produced_set: BTreeSet<usize> = BTreeSet::new();
     let mut consumed_set: BTreeSet<usize> = BTreeSet::new();
+    let mut logistic_requests_set: BTreeSet<u64> = BTreeSet::new();
+    let mut logistic_supplies_set: BTreeSet<u64> = BTreeSet::new();
 
     for i in 1..=SAVES {
         let s = parse_one(i);
@@ -146,9 +162,14 @@ fn all_five_autosaves_parse_cleanly_and_metrics_differ() {
             );
         }
 
-        // Logistic networks are NOT decoded in this crate yet (bead
-        // fm-ucr), so they must honestly report 0.
-        assert_eq!(s.logistic, 0, "logistic networks must honestly report 0 (not decoded)");
+        // Logistic networks (bead fm-ucr) are decoded from the
+        // ForceManager section's LogisticNetworkManager records on every
+        // save — independent of the post-force walk, so even _autosave2
+        // (whose walk refuses) carries its real networks.
+        assert!(
+            s.logistic > 0,
+            "every autosave must decode non-zero logistic networks from the ForceData records"
+        );
 
         // Flow statistics are decoded from the ForceData records
         // (bead fm-28l): every autosave must carry real, non-zero
@@ -167,6 +188,8 @@ fn all_five_autosaves_parse_cleanly_and_metrics_differ() {
         chunkset.insert(s.stream_chunks);
         produced_set.insert(s.flow_production);
         consumed_set.insert(s.flow_consumption);
+        logistic_requests_set.insert(s.logistic_requests);
+        logistic_supplies_set.insert(s.logistic_supplies);
         saves.push(s);
     }
 
@@ -194,6 +217,19 @@ fn all_five_autosaves_parse_cleanly_and_metrics_differ() {
         consumed_set.len() >= 2,
         "flow statistics consumed-entry counts must differ across autosaves (got {:?})",
         consumed_set
+    );
+    // The decoded logistic-network request/supply totals (bead fm-ucr)
+    // differ across the 5 sequential autosaves too, so the values
+    // cannot be a single shared constant.
+    assert!(
+        logistic_requests_set.len() >= 2,
+        "total logistic requests must differ across autosaves (got {:?})",
+        logistic_requests_set
+    );
+    assert!(
+        logistic_supplies_set.len() >= 2,
+        "total logistic supplies must differ across autosaves (got {:?})",
+        logistic_supplies_set
     );
 
     // Prometheus version gauges come from the real level-init frame.

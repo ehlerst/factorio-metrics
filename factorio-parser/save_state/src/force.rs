@@ -42,6 +42,7 @@
 //! No fixture literal strings appear outside of the test module.
 
 use crate::flow_statistics::{parse_flow_record, FlowMaps, SurfaceFlowStatistics};
+use crate::LogisticNetwork;
 
 /// Error type for force parsing
 #[derive(Debug)]
@@ -100,6 +101,11 @@ pub struct Force {
     /// each carrying the lazily-present item/fluid/entity-build/
     /// entity-kill FlowStatistics ID maps (bead fm-28l).
     pub flow_statistics: Vec<SurfaceFlowStatistics>,
+    /// The logistic networks owned by this force's LogisticNetworkManager
+    /// records — each a network id plus the counts of its LogisticSupply
+    /// entries and request entries — in stream order across every present
+    /// manager of the force (bead fm-ucr).
+    pub logistic_networks: Vec<LogisticNetwork>,
 }
 
 impl Force {
@@ -112,6 +118,7 @@ impl Force {
             research_progress_entries: 0,
             space_platforms: Vec::new(),
             flow_statistics: Vec::new(),
+            logistic_networks: Vec::new(),
         }
     }
 }
@@ -559,10 +566,19 @@ fn read_logistic_group(data: &[u8], offset: &mut usize) -> Result<(), ForceError
     Ok(())
 }
 
-/// Reads the LogisticManagers section: `u32` count of records, each a
+/// Reads the LogisticManagers section: `u32` count of managers, each a
 /// presence byte and (when present) the robot count, a targeter list,
 /// and the network list with its LogisticSupply and request lists.
-fn read_logistic_managers(data: &[u8], offset: &mut usize) -> Result<u32, ForceError> {
+///
+/// Every network's identity and size are captured (not merely consumed):
+/// the network id, the count of its LogisticSupply entries and the count
+/// of its request entries are returned as [`LogisticNetwork`] records in
+/// stream order, across every present manager of the force (bead fm-ucr).
+fn read_logistic_managers(
+    data: &[u8],
+    offset: &mut usize,
+) -> Result<Vec<LogisticNetwork>, ForceError> {
+    let mut networks = Vec::new();
     let lm_count = read_u32(data, offset)?;
     for _ in 0..lm_count {
         let has_lm = read_bool(data, offset)?;
@@ -574,10 +590,10 @@ fn read_logistic_managers(data: &[u8], offset: &mut usize) -> Result<u32, ForceE
         read_intrusive_list_2b(data, offset)?;
         let net_cnt = read_u32(data, offset)?;
         for _ in 0..net_cnt {
-            read_u32(data, offset)?; // network id
+            let net_id = read_u32(data, offset)?; // network id
             so_string(data, offset)?; // network name
             skip(data, offset, 12)?;
-            read_logistic_supply(data, offset)?;
+            let supply_count = read_logistic_supply(data, offset)?;
             let ent_cnt = so_u32(data, offset)?;
             skip(data, offset, ent_cnt as usize)?;
             let nrob_cnt = so_u32(data, offset)?;
@@ -594,9 +610,14 @@ fn read_logistic_managers(data: &[u8], offset: &mut usize) -> Result<u32, ForceE
                     read_intrusive_list_2b(data, offset)?;
                 }
             }
+            networks.push(LogisticNetwork {
+                id: net_id,
+                request_count: req_cnt as u64,
+                supply_count: supply_count as u64,
+            });
         }
     }
-    Ok(lm_count)
+    Ok(networks)
 }
 
 /// Reads the ConstructionManagers section: `u32` count of records, each
@@ -808,7 +829,10 @@ fn parse_force_data(data: &[u8], offset: &mut usize) -> Result<Force, ForceError
     skip(data, offset, progress_entries as usize * 10)?;
     skip(data, offset, 2)?;
 
-    read_logistic_managers(data, offset)?;
+    // The force's LogisticNetworkManager records carry the real
+    // LogisticNetwork objects: capture each network's id and the counts
+    // of its LogisticSupply and request entries (bead fm-ucr).
+    let logistic_networks = read_logistic_managers(data, offset)?;
     read_construction_managers(data, offset)?;
 
     // SpacePlatforms.
@@ -927,6 +951,7 @@ fn parse_force_data(data: &[u8], offset: &mut usize) -> Result<Force, ForceError
         research_progress_entries: progress_entries,
         space_platforms,
         flow_statistics,
+        logistic_networks,
     })
 }
 
@@ -1247,5 +1272,174 @@ mod tests {
         // Verified end offset: the first byte of the post-force section
         // (NOT the Surface section — see bead fm-5ea).
         assert_eq!(manager.offset_after, 85585830);
+    }
+
+    /// Builds just the `LogisticManagers` section bytes: one present
+    /// manager carrying a single network (id `net_id`) with
+    /// `supply_count` LogisticSupply entries and `request_count`
+    /// request entries. Every count/ID field is the wire format the
+    /// real parser consumes.
+    fn logistic_managers_buffer(
+        net_id: u32,
+        supply_count: u16,
+        request_count: u32,
+    ) -> Vec<u8> {
+        let mut buf: Vec<u8> = Vec::new();
+        // u32 lm_count = 1
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        // presence byte = 1 (manager present)
+        buf.push(1u8);
+        // rob_cnt = SO_u32 0
+        buf.push(0u8);
+        // targeter IntrusiveList = SO_u32 0
+        buf.push(0u8);
+        // u32 net_cnt = 1
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        // network id
+        buf.extend_from_slice(&net_id.to_le_bytes());
+        // network name = SO_str "" (SO_u32 len 0)
+        buf.push(0u8);
+        // 12 skipped bytes (3 x u32)
+        buf.extend_from_slice(&[0u8; 12]);
+        // LogisticSupply: u16 count + count * (IDWithQuality + 4 groups)
+        buf.extend_from_slice(&supply_count.to_le_bytes());
+        for _ in 0..supply_count {
+            buf.extend_from_slice(&0u16.to_le_bytes()); // IDWithQuality id 0
+            buf.extend_from_slice(&0u32.to_le_bytes()); // group0 u32 entries 0
+            buf.extend_from_slice(&0u32.to_le_bytes()); // group1 u32 entries 0
+            // group2 = an IntrusiveList_2b (SO_u32) FOLLOWED by a u32-
+            // counted array — both are read by read_logistic_supply.
+            buf.push(0u8); // group2 IntrusiveList SO_u32 0
+            buf.extend_from_slice(&0u32.to_le_bytes()); // group2 u32 entries 0
+            buf.extend_from_slice(&0u32.to_le_bytes()); // group3 u32 entries 0
+        }
+        buf.push(0u8); // trailing IntrusiveList SO_u32 0
+        buf.push(0u8); // ent_cnt SO_u32 0
+        buf.push(0u8); // nrob_cnt SO_u32 0
+        buf.extend_from_slice(&[0u8; 6]); // 6 x IntrusiveList SO_u32 0
+        // req_cnt = SO_u32 request_count (single-byte form, < 0xff)
+        buf.push(request_count as u8);
+        for _ in 0..request_count {
+            buf.extend_from_slice(&0u16.to_le_bytes()); // IDWithQuality id 0
+        }
+        for _ in 0..request_count {
+            for _ in 0..3 {
+                buf.push(0u8); // IntrusiveList SO_u32 0
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn test_read_logistic_managers_decodes_networks() {
+        let buf = logistic_managers_buffer(42, 2, 2);
+        let mut off = 0usize;
+        let nets =
+            read_logistic_managers(&buf, &mut off).expect("logistic section parses");
+        assert_eq!(nets.len(), 1);
+        assert_eq!(nets[0].id, 42);
+        assert_eq!(nets[0].supply_count, 2);
+        assert_eq!(nets[0].request_count, 2);
+        // The cursor must land exactly at the end of the section.
+        assert_eq!(off, buf.len());
+    }
+
+    #[test]
+    fn test_read_logistic_managers_empty_section() {
+        // A zero-manager section yields no networks and consumes 4 bytes.
+        let buf: Vec<u8> = 0u32.to_le_bytes().to_vec();
+        let mut off = 0usize;
+        let nets = read_logistic_managers(&buf, &mut off).expect("empty section parses");
+        assert!(nets.is_empty());
+        assert_eq!(off, buf.len());
+    }
+
+    // Anti-cheat: truncation. The first 8 bytes of a logistic section
+    // (a partial lm_count + one presence byte) must be refused.
+    #[test]
+    fn test_read_logistic_managers_truncated_prefix8_err() {
+        let buf = logistic_managers_buffer(42, 2, 2);
+        let mut off = 0usize;
+        assert!(read_logistic_managers(&buf[..8], &mut off).is_err());
+    }
+
+    // Anti-cheat: truncation. Cutting a final request-list byte off a
+    // valid section must fail rather than invent a network.
+    #[test]
+    fn test_read_logistic_managers_truncated_tail_err() {
+        let buf = logistic_managers_buffer(42, 2, 2);
+        let truncated = &buf[..buf.len() - 1];
+        let mut off = 0usize;
+        assert!(read_logistic_managers(truncated, &mut off).is_err());
+    }
+
+    // Anti-cheat: mutation. Flipping the low byte of the network id
+    // (section offset 11) must change the parsed id.
+    #[test]
+    fn test_read_logistic_managers_id_mutation() {
+        let base = logistic_managers_buffer(42, 2, 2);
+        let before = read_logistic_managers(&base, &mut 0usize).unwrap();
+
+        let mut mutated = base.clone();
+        mutated[11] = 0x2b; // net_id 0x2a (42) -> 0x2b (43)
+        let after = read_logistic_managers(&mutated, &mut 0usize).unwrap();
+
+        assert_eq!(before[0].id, 42);
+        assert_eq!(after[0].id, 43);
+        assert_ne!(before[0].id, after[0].id);
+    }
+
+    // Anti-cheat: mutation. Bumping the LogisticSupply count past the
+    // number of encoded entries must desync the walk and be refused.
+    #[test]
+    fn test_read_logistic_managers_supply_count_mutation_err() {
+        let base = logistic_managers_buffer(42, 2, 2);
+        let mut mutated = base.clone();
+        // supply_count u16 sits right after net_id(4)+name(1)+skip(12)
+        // following lm_count(4)+has(1)+rob(1)+targeters(1)+net_cnt(4):
+        // offset 4+1+1+1+4 = 11 + 4 + 1 + 12 = 28.
+        mutated[28] = 0x63; // supply_count 2 -> 99
+        let mut off = 0usize;
+        assert!(read_logistic_managers(&mutated, &mut off).is_err());
+    }
+
+    #[test]
+    fn test_logistic_networks_decoded_from_force_fixture() {
+        let stream = match load_full_stream("factorio-save.zip") {
+            Some(s) => s,
+            None => {
+                eprintln!("fixture factorio-save.zip missing; skipping");
+                return;
+            }
+        };
+
+        let force_start = 388480usize;
+        let mut offset = force_start;
+        let manager =
+            parse_force_manager(&stream, &mut offset).expect("force manager parses cleanly");
+
+        // The player force's LogisticNetworkManager records carry the
+        // real networks (bead fm-ucr): managers 0,5,8,11,16 are present
+        // with 6,5,2,2,1 networks respectively => 16 total. The first
+        // manager's networks keep their global object ids.
+        let player = &manager.forces[0];
+        assert_eq!(player.name, "player");
+        assert_eq!(player.logistic_networks.len(), 16);
+        let first_ids: Vec<u32> = player
+            .logistic_networks
+            .iter()
+            .take(6)
+            .map(|n| n.id)
+            .collect();
+        assert_eq!(first_ids, vec![8837, 12746, 12747, 12872, 13300, 4]);
+        // The big "main" network (id 4) carries a large supply + request
+        // set on this fixture.
+        let main = player
+            .logistic_networks
+            .iter()
+            .find(|n| n.id == 4)
+            .expect("network id 4 present");
+        assert_eq!(main.supply_count, 869);
+        assert_eq!(main.request_count, 143);
     }
 }

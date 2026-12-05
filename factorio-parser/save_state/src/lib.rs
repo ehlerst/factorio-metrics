@@ -46,9 +46,10 @@ pub struct FactorioSaveState {
     pub forces: Vec<Force>,
     /// Electric network data
     pub electric_networks: Vec<ElectricNetwork>,
-    /// Logistic network data. Empty until the per-surface
-    /// LogisticNetworkManager sections are decoded (bead `fm-ucr`) — the
-    /// state never carries invented entries.
+    /// Logistic network data, decoded from each ForceData record's
+    /// LogisticNetworkManager section (bead `fm-ucr`): every network's
+    /// id plus the counts of its LogisticSupply and request entries,
+    /// aggregated across all forces in stream order.
     pub logistic_networks: Vec<LogisticNetwork>,
     /// Map width
     pub map_width: Option<u32>,

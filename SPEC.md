@@ -252,19 +252,64 @@ counts are non-zero on every autosave and differ across
 as at least two distinct values across the five saves in
 `metrics/tests/autosave_verification.rs`).
 
-## Logistic network sections (bead `fm-ucr`) — NOT yet decoded
+## Logistic network sections (bead `fm-ucr`) — decoded from the ForceData record
 
-`FactorioSaveState.logistic_networks` stays **empty**. The per-surface
-`LogisticNetworkManager` sections are NOT among the byte-verified
-post-force walk sections 1-12 (that walk is byte-exact end to end and
-lands on Surface[0]'s name, so there is no undecoded gap between the
-ForceManager section and the Surface records) and they are not in the
-decoded `Map::save` tail (offsets `162215..388480` in
-`fixtures/factorio-save.zip`, fully walked: map counts, mod settings,
-per-planet list, TrainManager). They therefore live **inside each
-Surface record**, after that surface's name, LocalisedString,
-MapGenSettings, NoiseProgram and SurfaceData payload — i.e. inside the
-multi-hundred-megabyte region this crate does not walk yet.
+`FactorioSaveState.logistic_networks` is **populated**. The
+`LogisticNetworkManager` section does **not** live in the Surface record
+(an earlier hypothesis that it sits after a surface's MapGenSettings /
+NoiseProgram / SurfaceData payload was wrong). It sits **inside each
+ForceData record** of the ForceManager section, immediately after the
+ResearchManager block and **before** the ConstructionManagers /
+SpacePlatforms sections — exactly the position
+`save_state/src/force.rs::read_logistic_managers` consumes. That
+consumption is byte-verified: the ForceManager section lands exactly on
+offset **85509826** in `fixtures/factorio-save.zip` (and **85585830** in
+`fixtures/_autosave1.zip`), a boundary asserted by the force-section
+tests, so the manager wire layout needed no separate Mayor offsets.
+
+### Wire layout (Python-verified + Rust byte-exact)
+
+Reference decoder: `scratch/fm-ucr_session5_logistic.py` (replicates the
+force.rs record-prefix walk, then reads the manager section with real
+semantics; agrees with the Rust parser on both fixtures).
+
+```
+u32 LE lm_count                     (managers; presence-gated)
+for _ in 0..lm_count:
+    u8 has_lm                       (0 -> manager absent, skip)
+    if has_lm:
+        SO_u32 rob_cnt + rob_cnt bytes        (robot ids)
+        IntrusiveList_2b                     (targeter list)
+        u32 LE net_cnt
+        for _ in 0..net_cnt:                  (LogisticNetwork objects)
+            u32 LE net_id
+            SO_str net_name                   ("" in the verified saves)
+            12 bytes (3 x u32)                (network scalars)
+            LogisticSupply                    (u16 count + entries)
+            SO_u32 ent_cnt + ent_cnt bytes
+            SO_u32 nrob_cnt + nrob_cnt bytes
+            6 x IntrusiveList_2b
+            SO_u32 req_cnt                     (request entries)
+            req_cnt x IDWithQuality
+            req_cnt x (3 x IntrusiveList_2b)
+```
+
+`LogisticNetwork.id` = `net_id`; `supply_count` = the LogisticSupply
+entry count; `request_count` = `req_cnt`. Decoded per force into
+`Force.logistic_networks`, then flattened across all forces into
+`FactorioSaveState.logistic_networks` in `parser/src/lib.rs`.
+
+### Ground truth
+
+| fixture           | player-force networks | first manager net ids                 | network id 4 (supply, request) |
+|-------------------|-----------------------|---------------------------------------|--------------------------------|
+| factorio-save.zip | 16                    | 8837, 12746, 12747, 12872, 13300, 4   | (869, 143) |
+| _autosave1.zip    | 16 (identical ids)    | same as above                         | (869, 143) |
+
+Across `_autosave1..5.zip` the decoded totals differ per save (bead
+`fm-ucr`, asserted in `metrics/tests/autosave_verification.rs`) —
+requests 384/358/358/345/341, supplies 2735/2739/2669/2739/2725 —
+proving the values are decoded, not baked in.
 
 ### Per-surface `MapGenSettings` — byte-verified (session 2026-12-05)
 
@@ -325,7 +370,9 @@ resemble `NoiseProgram` octave parameters, but the framing (whether the
 `u8 territory` byte belongs to `MapGenSettings`, the vector count
 encoding, octave layout) is NOT verified. Everything from here to the
 end of the stream (≈311 MB: NoiseProgram → `SurfaceData` tilemaps +
-entities → `LogisticNetworkManager`) remains undecoded.
+entities) remains undecoded. Note the `LogisticNetworkManager` section
+is **not** in this stream tail — it is in the ForceData record (top of
+this section).
 
 Also verified earlier (Python, `scratch/peek_regions.py` /
 `scratch/recon_tail.py`):
@@ -337,12 +384,12 @@ Also verified earlier (Python, `scratch/peek_regions.py` /
   c7 0b 00 9b cd 21 00`) — an array inside a late Surface record, not a
   manager header.
 
-No byte-verified `NoiseProgram` / `SurfaceData` /
-`LogisticNetworkManager::save` wire layout exists in this repository,
-so the old stub decoder that read the stream's 10-byte version
-prologue and reported it as "logistic network data" was removed (it
-decoded nothing of the section). Decoding the real section requires the
-Mayor's Python-verified byte offsets for the remainder of the
-`Surface::save` walk (**from the unverified boundary above**: NoiseProgram
-→ SurfaceData → LogisticNetworkManager) on `fixtures/factorio-save.zip`
-and `fixtures/_autosave1.zip` (bead `fm-ucr`).
+No byte-verified `NoiseProgram` / `SurfaceData` wire layout exists in
+this repository yet (they live in the multi-hundred-megabyte Surface
+record, after the per-surface MapGenSettings above), so the Surface
+record's payload after its name stays undecoded. The old stub decoder
+that read the stream's 10-byte version prologue and reported it as
+"logistic network data" was removed in an earlier session (it decoded
+nothing of a logistic section). The `LogisticNetworkManager::save` wire
+layout, by contrast, IS fully decoded — but from the ForceData record
+(top of this section), not from the Surface record (bead `fm-ucr`).
