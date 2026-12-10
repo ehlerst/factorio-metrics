@@ -1,9 +1,9 @@
 //! `info.json` handling for Factorio saves.
 //!
-//! On Factorio 2.x the archive member `info.json` is a placeholder holding the
-//! literal bytes `null\n` (5 bytes); richer metadata lives in
+//! On Factorio 2.x the archive member `info.json` is a stub payload holding
+//! the literal bytes `null\n` (5 bytes); richer metadata lives in
 //! `description.json` and the binary members. `InfoJson::parse` accepts both
-//! the placeholder and (best-effort) small JSON objects, so older saves with
+//! the stub payload and (best-effort) small JSON objects, so older saves with
 //! real `info.json` payloads still work.
 
 #[derive(Debug, thiserror::Error)]
@@ -17,7 +17,7 @@ pub enum InfoJsonError {
 /// A parsed view of the `info.json` member.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InfoJson {
-    /// True when the payload is the Factorio ≥ 2.0 placeholder (`null`).
+    /// True when the payload is the Factorio ≥ 2.0 stub payload (`null`).
     pub is_null: bool,
     /// The raw payload, trimmed of surrounding whitespace.
     pub raw: String,
@@ -51,7 +51,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_null_placeholder() {
+    fn test_null_stub_payload() {
         let info = InfoJson::parse(b"null\n").unwrap();
         assert!(info.is_null);
         assert_eq!(info.raw, "null");

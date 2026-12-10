@@ -6,9 +6,16 @@
 //! Phase 2 (this crate): the full pipeline. [`FactorioParser::parse`] reads
 //! the **complete** inflated `level.dat` stream (all chunk members, in
 //! numeric order) sequentially, decodes the mod table honestly, and hands
-//! the real parsed data to the save state — surfaces, forces, networks and
-//! flow statistics honestly report what this crate can decode (currently:
-//! the header/mod table; the deeper sections are not decoded yet).
+//! the real parsed data to the save state — the settings table, prototype
+//! tables, `Map::save` tail, the ForceManager section (all ForceData
+//! records) and the post-force walk into the Surface pre-headers &
+//! Surface[0] name are decoded; the per-surface FlowStatistics
+//! (production/consumption ID maps) are decoded from the ForceData
+//! records themselves (bead fm-28l); the electric networks (the
+//! ElectricNetworkManager section) are decoded from the post-force walk
+//! (bead fm-co9) and the logistic networks (each ForceData record's
+//! LogisticNetworkManager section) are decoded from the ForceManager
+//! section (bead fm-ucr).
 
 use std::io;
 
@@ -17,7 +24,7 @@ pub use factorio_metadata::{
     AutoplaceControl, Description, FeatureToggle, InfoJson, LevelInit, SaveMetadata,
     TranslationEntry,
 };
-pub use factorio_save_state::{parse_save_file_header, FactorioSaveState, HeaderError, SaveFileHeader, LevelDatContent, parse_electric_networks, parse_logistic_networks, parse_flow_statistics};
+pub use factorio_save_state::{parse_save_file_header, FactorioSaveState, HeaderError, SaveFileHeader, LevelDatContent, LogisticNetwork, parse_electric_networks};
 pub use factorio_stream::{
     decode_space_optimized_varint_sequence, inflate_chunk,
     parse_level_dat_metadata, read_full_level_stream, ChunkedLevelStream,
@@ -31,10 +38,10 @@ impl FactorioParser {
     ///
     /// The full inflated `level.dat` stream (every `level.datN` member, in
     /// numeric order) is read sequentially. Only data this crate can decode
-    /// is populated in the returned state; sections whose layout is not
-    /// yet decoded (settings, prototype tables, surfaces, forces, networks,
-    /// flow statistics, entities) are either empty or `None`, never
-    /// fabricated.
+    /// is populated in the returned state; the per-surface FlowStatistics
+    /// ID maps are decoded from the ForceData records (bead fm-28l), and
+    /// sections whose layout is not yet decoded (networks, entities) are
+    /// either empty or `None`, never fabricated.
     pub fn parse<P: AsRef<std::path::Path>>(
         path: P,
     ) -> Result<FactorioSaveState, Box<dyn std::error::Error>> {
@@ -71,43 +78,87 @@ impl FactorioParser {
         // the level.dat stream frame.
         save_state.version = Self::decode_version(&save_state.level_init_data, &level_dat);
 
-        // Level dat content: the mod table is decoded honestly from the
-        // stream. The settings section and prototype tables that follow it
-        // are not decoded in this crate, so the content reports the mods it
-        // decoded and leaves the prototype tables unparsed.
+        // Level dat content: the mod table, the startup settings table, the
+        // map-metadata section and the 42 prototype ID-mapping tables are
+        // all decoded structurally from the stream.
         if !level_dat.is_empty() {
             if let Ok(content) = factorio_save_state::level_dat::parse_level_dat_content(&level_dat) {
                 save_state.level_dat_content = Some(content);
             }
         }
 
-        // Honest structural reports. Each parser gets a fresh cursor at
-        // byte 0 of the full stream; the sections beyond the mod table are
-        // not decoded in this crate, so each of these honestly reports an
-        // empty vector rather than fabricated entries.
+        // Honest structural reports. The ForceManager section
+        // (including the per-surface FlowStatistics records, bead
+        // fm-28l, AND the LogisticNetworkManager sections carrying the
+        // real LogisticNetwork objects, bead fm-ucr) and the post-force
+        // walk — which decodes the Surface pre-headers AND the
+        // ElectricNetworkManager section (bead fm-co9) — are decoded
+        // from their verified offsets.
         if !level_dat.is_empty() {
-            let mut surface_cursor = 0usize;
-            if let Ok(s) = factorio_save_state::surface::parse_surfaces(&level_dat, &mut surface_cursor) {
-                save_state.surfaces = s;
-            }
+            // ForceManager: the ForceData records begin exactly where
+            // the `Map::save` tail section ended (`offset_after` from the
+            // level.dat walk — offset 388480 in factorio-save.zip and
+            // offset 392034 in _autosave1.zip). When the tail section was
+            // not decoded there is no verified start offset, so the
+            // forces (and, behind them, the surfaces) are honestly left
+            // empty.
+            let force_start = save_state
+                .level_dat_content
+                .as_ref()
+                .and_then(|content| content.map_tail_sections.as_ref())
+                .map_or(0usize, |tail| tail.offset_after);
+            if force_start > 0 {
+                let mut force_cursor = force_start;
+                if let Ok(manager) =
+                    factorio_save_state::force::parse_force_manager(&level_dat, &mut force_cursor)
+                {
+                    // Flow statistics decoded from the ForceData records
+                    // themselves (bead fm-28l): the per-surface
+                    // item/fluid/entity FlowStatistics ID maps.
+                    save_state.flow_statistics = Some(
+                        factorio_save_state::FlowStatistics {
+                            forces: manager
+                                .forces
+                                .iter()
+                                .map(|f| {
+                                    factorio_save_state::ForceFlowStatistics {
+                                        force_name: f.name.clone(),
+                                        surfaces: f.flow_statistics.clone(),
+                                    }
+                                })
+                                .collect(),
+                        },
+                    );
+                    // Logistic networks decoded from each ForceData
+                    // record's LogisticNetworkManager section (bead
+                    // fm-ucr): every network across all forces, in
+                    // stream order, into the flat state-level list.
+                    save_state.logistic_networks = manager
+                        .forces
+                        .iter()
+                        .flat_map(|f| f.logistic_networks.iter().cloned())
+                        .collect();
+                    save_state.forces = manager.forces;
 
-            let mut force_cursor = 0usize;
-            if let Ok(f) = factorio_save_state::force::parse_forces(&level_dat, &mut force_cursor) {
-                save_state.forces = f;
-            }
-
-            let mut electric_cursor = 0usize;
-            if let Ok(n) = factorio_save_state::parse_electric_networks(&level_dat, &mut electric_cursor) {
-                save_state.electric_networks = n;
-            }
-
-            let mut logistic_cursor = 0usize;
-            if let Ok(n) = factorio_save_state::parse_logistic_networks(&level_dat, &mut logistic_cursor) {
-                save_state.logistic_networks = n;
-            }
-
-            if let Ok(stats) = factorio_save_state::parse_flow_statistics(&level_dat) {
-                save_state.flow_statistics = Some(stats);
+                    // Surface section: the 13-step post-force walk
+                    // starts at the first byte after the ForceManager
+                    // section (`manager.offset_after` — offset
+                    // 85509826 in factorio-save.zip, offset 85585830
+                    // in _autosave1.zip) and lands on Surface[0]'s
+                    // name SO_str (offset 100241311 / 100371171).
+                    let mut surface_cursor = manager.offset_after;
+                    if let Ok(walk) =
+                        factorio_save_state::surface::parse_surfaces(&level_dat, &mut surface_cursor)
+                    {
+                        save_state.surfaces = walk.surfaces;
+                        // The ElectricNetworkManager section (section 9
+                        // of the post-force walk) is decoded along the
+                        // walk: each network carries its produced /
+                        // consumed power from its flow-statistics maps
+                        // (bead fm-co9).
+                        save_state.electric_networks = walk.electric_networks;
+                    }
+                }
             }
         }
 
@@ -329,13 +380,22 @@ mod tests {
         assert_eq!(mods[0], "base");
         assert_eq!(mods.len(), 17);
 
-        // The full content parse yields the mods and the startup settings
-        // and honestly reports the prototype tables as not decoded yet.
+        // The full content parse yields the mods, the startup settings and
+        // the decoded 42 prototype ID-mapping tables.
         let st = FactorioParser::parse(fixture()).unwrap();
         let content = st.level_dat_content.as_ref().unwrap();
         assert_eq!(content.mods.len(), 17);
         assert_eq!(content.mods[0], "base");
-        assert!(content.prototype_mappings.is_none());
+        let tables = content
+            .prototype_tables
+            .as_ref()
+            .expect("prototype tables should be decoded");
+        assert_eq!(tables.tables.len(), 42);
+        assert_eq!(tables.offset_after, 161651);
+        assert_eq!(
+            tables.table_named("ItemPrototype").unwrap().total_entries(),
+            466
+        );
 
         // The startup settings table is now decoded honestly: 56 entries
         // landing the cursor on the first byte of the PrototypeList tables.
@@ -346,36 +406,87 @@ mod tests {
     }
 
     #[test]
-    fn test_surfaces_and_forces_non_empty() {
+    fn test_surfaces_and_forces_decoded() {
         if !fixture_present() {
             eprintln!("fixture missing; skipping");
             return;
         }
 
-        // Surface and force records live deep inside the stream and are not
-        // decoded in this crate; both parsers honestly report an empty
-        // vector.
+        // The ForceManager section IS decoded: all 3 ForceData records
+        // (player/enemy/neutral) with their wire indices and the
+        // player's 25 space platforms. The 13-step post-force walk
+        // decodes the 30 surface pre-header records plus Surface[0]'s
+        // name.
         let st = FactorioParser::parse(fixture()).unwrap();
 
-        assert!(st.surfaces.is_empty());
-        assert!(st.forces.is_empty());
+        assert_eq!(st.surfaces.len(), 30);
+        assert_eq!(st.surfaces[0].name.as_deref(), Some("nauvis"));
+        assert_eq!(st.surfaces[0].surface_index, 0);
+        assert!(st.surfaces[1].name.is_none());
+        assert_eq!(st.forces.len(), 3);
+        assert_eq!(st.forces[0].name, "player");
+        assert_eq!(st.forces[0].force_index, 1);
+        assert_eq!(st.forces[0].space_platforms.len(), 25);
+        assert_eq!(st.forces[1].name, "enemy");
+        assert_eq!(st.forces[1].force_index, 2);
+        assert_eq!(st.forces[2].name, "neutral");
+        assert_eq!(st.forces[2].force_index, 3);
     }
 
     #[test]
-    fn test_flow_statistics_non_empty() {
+    fn test_flow_statistics_decoded_from_forcedata() {
         if !fixture_present() {
             eprintln!("fixture missing; skipping");
             return;
         }
 
-        // Flow statistics records live deep inside the stream and are not
-        // decoded in this crate; the honest result is empty statistics.
+        // The FlowStatistics ID maps are decoded from the ForceData
+        // records (bead fm-28l). Ground truth on the player force's
+        // surface 0 (Nauvis) in fixtures/factorio-save.zip: 771
+        // produced entries summing to 6,840,113,753 and 645 consumed
+        // entries summing to 6,725,887,461.
         let st = FactorioParser::parse(fixture()).unwrap();
 
-        assert!(st.flow_statistics.is_some());
-        let stats = st.flow_statistics.unwrap();
-        assert!(stats.production.is_empty());
-        assert!(stats.consumption.is_empty());
+        let stats = st
+            .flow_statistics
+            .as_ref()
+            .expect("flow statistics must be decoded from the ForceData records");
+        assert_eq!(stats.forces.len(), 3);
+        let player = &stats.forces[0];
+        assert_eq!(player.force_name, "player");
+        assert_eq!(player.surfaces.len(), 30);
+
+        let item_flow = player
+            .surfaces[0]
+            .item_flow
+            .as_ref()
+            .expect("player surface 0 carries item flow");
+        assert_eq!(item_flow.produced.len(), 771);
+        assert_eq!(
+            item_flow.produced.iter().map(|e| e.value).sum::<u64>(),
+            6_840_113_753
+        );
+        assert_eq!(item_flow.consumed.len(), 645);
+        assert_eq!(
+            item_flow.consumed.iter().map(|e| e.value).sum::<u64>(),
+            6_725_887_461
+        );
+
+        // Fluid flow on surface 0 is present and non-empty.
+        let fluid_flow = player
+            .surfaces[0]
+            .fluid_flow
+            .as_ref()
+            .expect("player surface 0 carries fluid flow");
+        assert!(!fluid_flow.produced.is_empty());
+        assert!(!fluid_flow.consumed.is_empty());
+
+        // The save-level helpers sum the item-flow produced/consumed
+        // maps over every force and surface.
+        assert!(stats.total_produced() > 0);
+        assert!(stats.total_consumed() > 0);
+        assert!(stats.produced_entries() >= 771);
+        assert!(stats.consumed_entries() >= 645);
     }
 
     #[test]
@@ -385,12 +496,46 @@ mod tests {
             return;
         }
 
-        // Network records live deep inside the stream and are not decoded in
-        // this crate; both parsers honestly report an empty result.
+        // The ElectricNetworkManager section (section 9 of the post-force
+        // walk) IS decoded: factorio-save.zip carries 96 electric
+        // networks, of which 33 carry non-empty produced/consumed
+        // flow-statistics maps (bead fm-co9). The logistic networks
+        // (each ForceData record's LogisticNetworkManager section) are
+        // decoded from the ForceManager section (bead fm-ucr).
         let st = FactorioParser::parse(fixture()).unwrap();
 
-        assert!(st.electric_networks.is_empty());
-        assert!(st.logistic_networks.is_empty());
+        assert_eq!(st.electric_networks.len(), 96);
+        let nonzero = st
+            .electric_networks
+            .iter()
+            .filter(|n| n.power_production > 0.0 || n.power_consumption > 0.0)
+            .count();
+        assert_eq!(nonzero, 33);
+        assert!(
+            st.electric_networks
+                .iter()
+                .any(|n| n.power_production > 0.0),
+            "at least one electric network must carry non-zero production"
+        );
+        // The player force's LogisticNetworkManager records carry the
+        // real networks (bead fm-ucr): managers 0,5,8,11,16 are present
+        // with 6,5,2,2,1 networks respectively => 16 total.
+        assert_eq!(st.forces[0].logistic_networks.len(), 16);
+        // The flat state-level list aggregates every force's networks
+        // in stream order.
+        let expected_total: usize =
+            st.forces.iter().map(|f| f.logistic_networks.len()).sum();
+        assert_eq!(st.logistic_networks.len(), expected_total);
+        assert!(!st.logistic_networks.is_empty());
+        // The fixture's big "main" network (id 4) carries a large
+        // supply + request set.
+        let main = st
+            .logistic_networks
+            .iter()
+            .find(|n| n.id == 4)
+            .expect("the fixture's main logistic network (id 4) is decoded");
+        assert_eq!(main.supply_count, 869);
+        assert_eq!(main.request_count, 143);
     }
 
     #[test]

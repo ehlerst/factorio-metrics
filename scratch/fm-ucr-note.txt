@@ -1,0 +1,22 @@
+fm-ucr session (worker, 2026-12-05): BLOCKED on the Mayor's Python-verified byte offsets — which the description says "Mayor will attach exact Python-verified byte offsets before slinging" but were NEVER attached (0 bead comments, no metadata, no mail).
+
+DONE this session (commit 7e82260, pushed to origin/worker-b60):
+1. Removed the dishonest stub: parse_logistic_networks + read_level_frame in save_state/src/network.rs. The stub read bytes 0..10 of the WHOLE stream (the version prologue: u16 major/u16 minor/u16 build/u32 flags) and mislabeled it as logistic-section data, returning an empty vec. FactorioSaveState.logistic_networks is now simply left at its empty default; parser re-exports, call site, docs updated.
+2. SPEC.md new section "Logistic network sections (bead fm-ucr) — NOT yet decoded" with the verified region boundaries.
+3. Verified Prometheus /metrics output LIVE across fixtures/_autosave1..5.zip (exporter binary per save + curl /metrics; raw output in scratch/metrics_verify/metrics_autosave{1..5}.txt, untracked):
+   - autosave1: stream 411785302B/393 chunks, electric 95, flow prod/cons entries 2266/1779, logistic gauges 0
+   - autosave2: stream 414009925B/395 chunks, electric 0 (walk refuses on unverified ScriptRendering record type 8), flow 2266/1779, logistic 0
+   - autosave3: stream 413893046B/395 chunks, electric 90, flow 2276/1789, logistic 0
+   - autosave4: stream 421044951B/402 chunks, electric 88, flow 2267/1779, logistic 0
+   - autosave5: stream 411369260B/393 chunks, electric 96, flow 2266/1779, logistic 0
+   Values differ per save (real decoding); logistic gauges honestly 0 everywhere.
+4. Gates green: rg 'dummy|placeholder|for now|hardcoded|fake|demonstrate' factorio-parser/ = 0 matches; cargo test --workspace 117/117 pass; cargo clippy --workspace --all-targets = no errors, no new warnings (all pre-existing).
+
+WHY THE "PARSE REAL LOGISTICNETWORK" HALF IS BLOCKED (exact evidence):
+- The LogisticNetworkManager section is NOT in the byte-verified post-force walk (sections 1-12 are byte-exact end to end, landing on Surface[0]'s name — no undecoded gap between the ForceManager section end and the Surface records) and NOT in the decoded Map::save tail (162215..388480 in factorio-save.zip, fully walked). It lives INSIDE each Surface record, after that surface's name/LocalisedString/MapGenSettings/NoiseProgram/SurfaceData payload.
+- fixtures/factorio-save.zip inflated stream = 411369260 bytes (393 level.datN members). Undecoded region: offset 100241318 (first byte after Surface[0]'s name SO_str "nauvis" at 100241311) to end of stream. First bytes at 100241318: `00 0c 04 63 6f 61 6c 00 00 00 40 00 00 40 40 00 00 c0 40 ...` = LocalisedString(mode=0) + SO_u32 12 + 12x(SO_str resource-name + 3xf32) autoplace-controls ("coal" 4.0/2.0/2.5, "copper-ore" ...) = the MapGenSettings payload start, NOT a logistic header.
+- Stream tail (411368744..411369260) is a run of small u32 LE values (last 16B: `1a 73 0c 00 69 23 29 00 e4 c7 0b 00 9b cd 21 00`) — an array inside a late Surface record, not a manager header.
+- fixtures/_autosave1.zip: same region starts at offset 100371178.
+- Decoding requires the Surface::save walk layout (name -> LocalisedString -> MapGenSettings -> NoiseProgram -> SurfaceData -> LogisticNetworkManager::save header + per-network request/supply records) byte-verified by Python on factorio-save.zip + _autosave1.zip. Worker rules forbid searching /home/tim/git/factorio-decompile/, so the layout cannot be derived from the decompiled C++ here; per the anti-spin rule I stopped after the bounded probes instead of spinning on a ~311 MB unknown region.
+
+NEEDED FROM MAYOR: the Python-verified byte offsets (factorio-save.zip + _autosave1.zip) for the Surface[0]::save walk up to the LogisticNetworkManager header, plus the manager's wire layout (next_id + network records carrying request/supply counts), then re-sling. Bead intentionally left OPEN (not closed) because the real-parse half is not done.

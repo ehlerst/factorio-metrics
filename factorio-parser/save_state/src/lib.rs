@@ -4,12 +4,26 @@ pub mod level_init;
 pub mod level_dat;
 pub mod surface;
 pub mod force;
-pub mod network;
+pub mod network; pub mod flow_statistics;
 pub use level_init::{parse_save_file_header, HeaderError, SaveFileHeader};
-pub use level_dat::{LevelDatContent, LevelDatError, PropertyValue, SettingsEntry, StartupSettings};
+pub use level_dat::{
+    parse_applied_migrations, parse_map_tail_sections, parse_prototype_tables,
+    ActiveEntitiesSummary, AppliedMigration, AppliedMigrations, AutoplaceControlEntry,
+    CircuitCondition, CircuitRhsValue, GameFinishedInfo, LevelDatContent, LevelDatError,
+    LocalisedString, MapCounts, MapGenSettingsInfo, MapMetadata, MapModSetting, MapModSettings,
+    MapPosition, MapSettingsInfo, MapTailSections, ModSettingValue, Planets, PROTOTYPE_TABLE_LAYOUT,
+    PrototypeEntry, PrototypeGroup, PrototypeTable, PrototypeTables, PropertyValue,
+    PropertyExpressionName, RailPath, RailPathWaypoint, RailSegment, RandomGeneratorState,
+    ScheduleInterrupt, ScheduleRecord, Schedulable, SettingsEntry, SignalIdWithQuality,
+    StartupSettings, Train, TrainController, TrainManager, TrainSignalLogic, WaitCondition,
+};
 pub use surface::{Surface, SurfaceError};
-pub use force::{Force, ForceError};
-pub use network::{parse_electric_networks, parse_logistic_networks};
+pub use force::{Force, ForceError, ForceManager, SpacePlatform};
+pub use network::parse_electric_networks;
+pub use flow_statistics::{
+    parse_flow_record, FlowKey, FlowMapEntry, FlowMaps, FlowStatistics, FlowStatisticsError,
+    ForceFlowStatistics, SurfaceFlowStatistics,
+};
 
 
 /// Represents parsed save state data
@@ -32,7 +46,10 @@ pub struct FactorioSaveState {
     pub forces: Vec<Force>,
     /// Electric network data
     pub electric_networks: Vec<ElectricNetwork>,
-    /// Logistic network data
+    /// Logistic network data, decoded from each ForceData record's
+    /// LogisticNetworkManager section (bead `fm-ucr`): every network's
+    /// id plus the counts of its LogisticSupply and request entries,
+    /// aggregated across all forces in stream order.
     pub logistic_networks: Vec<LogisticNetwork>,
     /// Map width
     pub map_width: Option<u32>,
@@ -42,29 +59,6 @@ pub struct FactorioSaveState {
     pub level_stream_size: Option<u64>,
     /// Number of level.datN chunk members in the stream
     pub level_stream_chunks: Option<u32>,
-}
-
-/// Flow statistics for production/consumption tracking
-#[derive(Debug, Clone)]
-pub struct FlowStatistics {
-    /// Production statistics
-    pub production: Vec<ProductionEntry>,
-    /// Consumption statistics  
-    pub consumption: Vec<ConsumptionEntry>,
-}
-
-/// Production entry
-#[derive(Debug, Clone)]
-pub struct ProductionEntry {
-    pub prototype_id: u32,
-    pub amount: f64,
-}
-
-/// Consumption entry  
-#[derive(Debug, Clone)]
-pub struct ConsumptionEntry {
-    pub prototype_id: u32,
-    pub amount: f64,
 }
 
 /// Electric network data
@@ -133,103 +127,3 @@ impl FactorioSaveState {
     }
 }
 
-/// Parse flow statistics from a level stream.
-///
-/// The production/consumption statistics (FlowStatistics records) live deep
-/// inside the stream — after the header, mod table, settings, prototype
-/// tables, surfaces and entities, none of which are decoded in this crate —
-/// so no production/consumption record can be decoded honestly from the
-/// bytes handed to this parser. The function validates the stream's 10-byte
-/// frame (major version must be non-zero) and honestly returns empty
-/// statistics instead of inventing entries.
-pub fn parse_flow_statistics(data: &[u8]) -> Result<FlowStatistics, Box<dyn std::error::Error>> {
-    if data.len() < 10 {
-        return Err("truncated flow statistics data".into());
-    }
-    let major = u16::from_le_bytes([data[0], data[1]]);
-    if major == 0 {
-        return Err("unrecognised version in frame".into());
-    }
-    Ok(FlowStatistics {
-        production: Vec::new(),
-        consumption: Vec::new(),
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_save_state_creation() {
-        let state = FactorioSaveState::new();
-        assert!(state.version.is_none());
-        assert!(state.map_seed.is_none());
-        assert!(state.tick.is_none());
-        assert!(state.level_init_data.is_empty());
-        assert!(state.flow_statistics.is_none());
-        assert!(state.surfaces.is_empty());
-        assert!(state.forces.is_empty());
-        assert!(state.electric_networks.is_empty());
-        assert!(state.logistic_networks.is_empty());
-        assert!(state.map_width.is_none());
-        assert!(state.map_height.is_none());
-        assert!(state.level_stream_size.is_none());
-        assert!(state.level_stream_chunks.is_none());
-    }
-
-    #[test]
-    fn test_flow_statistics_struct() {
-        let production_entry = ProductionEntry {
-            prototype_id: 1,
-            amount: 100.0,
-        };
-        
-        let consumption_entry = ConsumptionEntry {
-            prototype_id: 2,
-            amount: 50.0,
-        };
-        
-        let flow_stats = FlowStatistics {
-            production: vec![production_entry],
-            consumption: vec![consumption_entry],
-        };
-        
-        assert_eq!(flow_stats.production.len(), 1);
-        assert_eq!(flow_stats.consumption.len(), 1);
-        assert_eq!(flow_stats.production[0].prototype_id, 1);
-        assert_eq!(flow_stats.production[0].amount, 100.0);
-        assert_eq!(flow_stats.consumption[0].prototype_id, 2);
-        assert_eq!(flow_stats.consumption[0].amount, 50.0);
-    }
-
-    #[test]
-    fn test_flow_statistics_truncation() {
-        // The 10-byte frame is required; 8 bytes must fail.
-        let short_data = &[0u8; 8];
-        let result = parse_flow_statistics(short_data);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_flow_statistics_truncation_empty() {
-        let result = parse_flow_statistics(&[]);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_flow_statistics_mutation() {
-        // Test that mutating the frame version byte changes the parsed output
-        // or returns an error.
-        let original_data = [0x02, 0x00, 0x01, 0x00, 0x18, 0x00, 0x01, 0x00, 0x00, 0x00];
-        let mut mutated_data = original_data.to_vec();
-        mutated_data[0] = 0x00;
-
-        let result1 = parse_flow_statistics(&original_data).unwrap();
-        let result2 = parse_flow_statistics(&mutated_data);
-
-        assert!(result1.production.is_empty());
-        assert!(result1.consumption.is_empty());
-        assert!(result2.is_err());
-    }
-}

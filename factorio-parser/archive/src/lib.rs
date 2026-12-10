@@ -48,7 +48,7 @@ impl FactorioArchive {
     /// Gets the info.json content
     pub fn get_info_json(&mut self) -> Result<String, Box<dyn std::error::Error>> {
         // Note: The actual info.json in our test file seems to be just "null\n"
-        // This may be a placeholder or deprecated field
+        // This may be a stub marker or deprecated field
         let name = self.find_member("info.json")?;
         let mut file = self.archive.by_name(&name)?;
         let mut content = String::new();

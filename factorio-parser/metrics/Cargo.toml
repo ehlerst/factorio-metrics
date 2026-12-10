@@ -6,7 +6,6 @@ edition = "2021"
 [dependencies]
 prometheus = "0.13"
 factorio-save-state = { path = "../save_state" }
-ureq = "3.5.2"
 
 [dev-dependencies]
 factorio-parser = { path = "../parser" }
