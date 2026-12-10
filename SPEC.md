@@ -196,6 +196,68 @@ The record's embedded per-surface `MapGenSettings`, `NoiseProgram` data and
 per-cell tile arrays (tens of MB for the main `nauvis` surface alone) are not
 decoded yet, so the walk stops right after Surface[0]'s name and the remaining
 29 records' names stay `None` until their full records are decoded.
+## Map::save tail field order after applied-migrations (bead `fm-bipo`) — verified on all six fixtures
+
+Independent Python re-walk (`scratch/verify_map_save_field_order.py`,
+Factorio 2.1.25) of the `Map::save` tail section — the part of the
+level.dat stream that follows the applied-migrations list — on **all six
+fixtures** (`factorio-save.zip` = the `_autosave5` save plus
+`_autosave1..5.zip`). The walker starts at the applied-migrations
+anchor (the literal `SO_u32 18 + SO_str "base" + SO_str "1.1.0.json"`
+header at inflated offset **161651 in every fixture**), walks the 18
+migration pairs, then follows the documented tail field order and
+**lands exactly on the ForceData section start in every save**
+(`u32 force_count == 3`, `u8 presence == 1`, `SO_str "player"`).
+
+Section boundaries (inflated-stream offsets, identical across all six
+saves except where a save's own counters grow):
+
+| Save              | tail start | counts end | vec2 end | planets end | rails end | ForceData start |
+|-------------------|-----------:|-----------:|---------:|------------:|----------:|----------------:|
+| factorio-save.zip |     162215 |     162275 |    162366 |      162423 |    262900 |          388480 |
+| _autosave1.zip    |     162215 |     162275 |    162366 |      162423 |    262900 |          392034 |
+| _autosave2.zip    |     162215 |     162275 |    162366 |      162423 |    262900 |          391243 |
+| _autosave3.zip    |     162215 |     162275 |    162366 |      162423 |    262980 |          404317 |
+| _autosave4.zip    |     162215 |     162275 |    162366 |      162423 |    262980 |          400680 |
+| _autosave5.zip    |     162215 |     162275 |    162366 |      162423 |    262900 |          388480 |
+
+Headline decoded values per save (proving the fields are decoded, not
+baked in — the values move with the game state):
+
+| Save              | trains | rail segments | planets | peu groups | active-entity total |
+|-------------------|-------:|--------------:|--------:|-----------:|--------------------:|
+| factorio-save.zip |     96 |          20093 |       5 |        195 |              19256 |
+| _autosave1.zip    |     96 |          20093 |       5 |        195 |              19658 |
+| _autosave2.zip    |     96 |          20093 |       5 |        195 |              20139 |
+| _autosave3.zip    |    102 |          20109 |       5 |        195 |              19790 |
+| _autosave4.zip    |    102 |          20109 |       5 |        195 |              20902 |
+| _autosave5.zip    |     96 |          20093 |       5 |        195 |              19256 |
+
+`_autosave3`/`_autosave4` carry 16 extra rail segments (+80 bytes,
+which is exactly the `rails_end` difference) and 6 extra trains.
+The `factorio-save.zip` row equals the `_autosave5.zip` row because
+the zip's level stream **is** the `_autosave5` save.
+
+The 60-byte map-counts block framing is further corroborated by two
+invariants across all six saves:
+
+* `counts[1] + counts[2] == 13` in every save (e.g. 5+8, 1+12, 4+9) —
+  two counters partitioning a fixed set of 13, so the field boundary
+  between them cannot be off by a word.
+* `tail_u32s == [32, 5318]` and `tail_u64 == 0x1d02` are
+  save-constant (prototype-derived, like the byte-identical region
+  162263..262966 documented in bead `fm-6d7`'s notes), while the first
+  `u32` counter and the two `u64` counters vary per save — the
+  per-save bytes land in the fields the per-save variation says they
+  belong to.
+
+Conclusion: the `Map::save` tail field order implemented in
+`save_state/src/level_dat.rs::parse_map_tail_sections` (map-counts
+block → two map-mod-setting vectors → planets → rail segments →
+trains → flag + plannedEntityUpdates/ActiveEntities) is **stable
+across all six fixtures** and lands byte-exact on the ForceData
+section in each.
+
 ## ForceData FlowStatistics (bead `fm-28l`) — decoded
 
 The per-force FlowStatistics (production/consumption item & fluid
